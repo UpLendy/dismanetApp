@@ -115,12 +115,12 @@ function TarjetaPlataforma({ plataforma, onElegir }: { plataforma: PlataformaGri
       onClick={onElegir}
       title={motivo ?? undefined}
       className={cn(
-        "flex flex-col items-center gap-2 rounded-tarjeta border border-borde p-3 text-center transition-colors",
+        "flex flex-col items-center gap-1.5 rounded-tarjeta border border-borde p-2 text-center transition-colors",
         deshabilitada ? "cursor-not-allowed opacity-50" : "hover:bg-black/4 dark:hover:bg-white/5",
       )}
     >
-      <LogoPlataforma logoUrl={plataforma.logoUrl} nombre={plataforma.nombre} className="size-12" />
-      <span className="cuerpo font-medium text-ink">{plataforma.nombre}</span>
+      <LogoPlataforma logoUrl={plataforma.logoUrl} nombre={plataforma.nombre} className="size-10" />
+      <span className="text-xs font-medium text-ink-muted">{plataforma.nombre}</span>
       <span className="text-xs text-ink-muted">{motivo ?? `${plataforma.pantallasLibres} libre(s)`}</span>
     </button>
   );
@@ -140,7 +140,7 @@ function TarjetaPaquete({ paquete, onElegir }: { paquete: PaqueteGrid; onElegir:
       onClick={onElegir}
       title={motivo ?? undefined}
       className={cn(
-        "flex flex-col items-center gap-2 rounded-tarjeta border border-borde p-3 text-center transition-colors",
+        "flex flex-col items-center gap-1.5 rounded-tarjeta border border-borde p-2 text-center transition-colors",
         deshabilitada ? "cursor-not-allowed opacity-50" : "hover:bg-black/4 dark:hover:bg-white/5",
       )}
     >
@@ -150,11 +150,11 @@ function TarjetaPaquete({ paquete, onElegir }: { paquete: PaqueteGrid; onElegir:
             key={c.plataformaId}
             logoUrl={c.logoUrl}
             nombre={c.nombrePlataforma}
-            className="size-8 border-2 border-superficie"
+            className="size-10 border-2 border-superficie"
           />
         ))}
       </div>
-      <span className="cuerpo font-medium text-ink">{paquete.nombre}</span>
+      <span className="text-xs font-medium text-ink-muted">{paquete.nombre}</span>
       <span className="text-xs text-ink-muted">{motivo ?? "Disponible"}</span>
     </button>
   );
@@ -386,18 +386,22 @@ export default function VistaVendedor({ motor }: { motor: MotorVender }) {
         abierto={modalAbierto}
         onCambiarAbierto={setModalAbierto}
         titulo={modo === "UNIDAD" ? "Elige una plataforma" : modo === "PROMOCION" ? "Elige una promoción" : "Elige un paquete"}
+        tamano="ancho"
         ocultarConfirmar
         onConfirmar={() => setModalAbierto(false)}
-      >
-        {itemsDelModal.length > 12 ? (
+        // Siempre visible, en la fila del título: con la grilla dentro de la
+        // zona con scroll, el buscador no puede vivir ahí o desaparecería al
+        // bajar. No depende de itemsDelModal.length — un picker de productos
+        // típico siempre ofrece buscar, no solo a partir de un umbral.
+        extraTitulo={
           <EntradaCampo
             autoFocus
             value={busquedaModal}
             onChange={(e) => setBusquedaModal(e.target.value)}
             placeholder="Buscar…"
           />
-        ) : null}
-
+        }
+      >
         {cargandoGrid ? (
           <p className="cuerpo text-ink-muted">Cargando…</p>
         ) : itemsFiltrados.length === 0 ? (
@@ -411,7 +415,7 @@ export default function VistaVendedor({ motor }: { motor: MotorVender }) {
               : "Ninguna coincide con la búsqueda."}
           </p>
         ) : (
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
             {modo === "UNIDAD"
               ? (itemsFiltrados as PlataformaGrid[]).map((p) => (
                   <TarjetaPlataforma key={p.id} plataforma={p} onElegir={() => elegirPlataforma(p)} />

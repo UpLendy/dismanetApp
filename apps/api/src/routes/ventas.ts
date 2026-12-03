@@ -20,6 +20,7 @@ import {
   finDeFechaBogota,
 } from "../lib/periodos.ts";
 import { calcularEstadisticas } from "../lib/estadisticas-ventas.ts";
+import { ingresosPorDiaBogota } from "../lib/ingresos-por-dia.ts";
 
 const esquemaError = t.Object({
   error: t.Object({ codigo: t.String(), mensaje: t.String() }),
@@ -279,6 +280,17 @@ function cortarPagina<T extends { id: string }>(
   }
   return { pagina: filas, siguienteCursor: null };
 }
+
+// Corrección de bug: el gráfico "Ingresos de los últimos 7 días" del
+// dashboard filtraba ventas7Dias (GET /ventas/listado) en el cliente. Ese
+// endpoint pagina (F4.13, TAKE_POR_DEFECTO = 25) y con más ventas que el
+// tamaño de página, los días más viejos del rango quedaban en cero. R4: sin
+// costo/utilidad/margen — ver ingresosPorDiaBogota.
+const esquemaIngresoDia = t.Object({
+  dia: t.String(),
+  numeroVentas: t.Number(),
+  ingresos: t.String(),
+});
 
 const esquemaTotalesPeriodo = t.Object({
   numeroVentas: t.Number(),
@@ -1018,6 +1030,32 @@ export const ventas = new Elysia({ prefix: "/ventas" })
       response: {
         200: t.Object({ hoy: esquemaTotalesPeriodo, semana: esquemaTotalesPeriodo, mes: esquemaTotalesPeriodo }),
       },
+    },
+  )
+
+  // Corrección de bug — ingresos por día (hora Bogotá) para el gráfico del
+  // dashboard. Antes el gráfico se armaba filtrando ventas7Dias (paginado,
+  // ver comentario de esquemaIngresoDia) en el cliente; ahora es una sola
+  // consulta agregada por día en la base (ingresosPorDiaBogota). `desde` y
+  // `hasta` son obligatorios y van juntos, mismo criterio que
+  // resolverRangoEstadisticas — un rango libre a medias no tiene un
+  // significado razonable.
+  .get(
+    "/ingresos-por-dia",
+    async ({ contexto, query, set }) => {
+      if (query.desde > query.hasta) {
+        set.status = 409;
+        return {
+          error: { codigo: "RANGO_INVALIDO", mensaje: "'desde' no puede ser posterior a 'hasta'." },
+        };
+      }
+      const cliente = prismaParaEmpresa(contexto.empresaId);
+      const dias = await ingresosPorDiaBogota(cliente, contexto.empresaId!, query.desde, query.hasta);
+      return { dias };
+    },
+    {
+      query: t.Object({ desde: t.String(), hasta: t.String() }),
+      response: { 200: t.Object({ dias: t.Array(esquemaIngresoDia) }), 409: esquemaError },
     },
   )
 

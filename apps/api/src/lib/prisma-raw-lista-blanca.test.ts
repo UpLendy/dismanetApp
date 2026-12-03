@@ -109,6 +109,13 @@ const LISTA_BLANCA_RAW_SQL = new Set<string>([
   // colisionar si alguna vez corrieran dentro de la misma transacción.
   // Tampoco hay empresaId que filtrar: no es una consulta de datos.
   "src/lib/garantias.ts",
+  // Dashboard del admin — ingresos por día agrupados por el día de Bogotá
+  // de fechaVenta (corrección del bug de /ventas/listado paginado usado
+  // como si fuera el total). Prisma.groupBy no agrupa por una columna
+  // derivada (el día desplazado a hora Bogotá), solo por columnas
+  // literales. empresaId va a mano, parametrizado, en el WHERE — ver el
+  // comentario al inicio de ese archivo.
+  "src/lib/ingresos-por-dia.ts",
 ]);
 
 function esArchivoDePrueba(rutaRelativa: string): boolean {
