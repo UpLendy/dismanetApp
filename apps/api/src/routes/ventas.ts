@@ -2,8 +2,8 @@ import { Elysia, t } from "elysia";
 import { prismaParaEmpresa, datosSinEmpresa } from "../lib/prisma-empresa.ts";
 import { Prisma, Rol } from "../generated/prisma/client.ts";
 import { requiereRol } from "../plugins/guardas.ts";
-import { plataformasDisponibles } from "../lib/pantallas.ts";
-import { paquetesDisponibles } from "../lib/paquetes.ts";
+import { plataformasDisponibles, plataformasParaGrid } from "../lib/pantallas.ts";
+import { paquetesDisponibles, paquetesParaGrid } from "../lib/paquetes.ts";
 import { realizarVenta, type EntradaVenta } from "../lib/ventas.ts";
 import { bloquearUsuarioParaVenta } from "../lib/bloqueo-usuario.ts";
 import { restriccionViolada } from "../lib/errores.ts";
@@ -59,6 +59,41 @@ const esquemaPaqueteDisponible = t.Object({
   precioVenta: t.String(),
   esPromocion: t.Boolean(),
 });
+
+// F3.4 — grid de selección de /vender (paso 2, solo VENDEDOR): sin duración
+// ni tipo de cliente, el vendedor elige el ítem antes de elegir esos dos (ver
+// esquemaOpcionPrecio más abajo). disponible/tienePrecio nunca se ocultan
+// filtrando filas: el grid necesita mostrar deshabilitado-y-por-qué, no
+// hacer desaparecer el ítem.
+const esquemaPlataformaGrid = t.Object({
+  id: t.String(),
+  nombre: t.String(),
+  condiciones: t.Union([t.String(), t.Null()]),
+  logoUrl: t.Union([t.String(), t.Null()]),
+  pantallasLibres: t.Number(),
+  tienePrecio: t.Boolean(),
+});
+
+const esquemaComponenteGrid = t.Object({
+  plataformaId: t.String(),
+  nombrePlataforma: t.String(),
+  logoUrl: t.Union([t.String(), t.Null()]),
+});
+
+const esquemaPaqueteGrid = t.Object({
+  id: t.String(),
+  nombre: t.String(),
+  esPromocion: t.Boolean(),
+  componentes: t.Array(esquemaComponenteGrid),
+  armable: t.Boolean(),
+  tienePrecio: t.Boolean(),
+});
+
+// F3.4 — opciones de duración/precio de un ítem puntual del grid, ya al tipo
+// de cliente resuelto por tipoClienteParaContexto (forzado para VENDEDOR,
+// el pedido por query para EMPLEADO/ADMIN). R4: select exhaustivo — ni costo
+// ni utilidad entran nunca a esta consulta.
+const esquemaOpcionPrecio = t.Object({ duracionId: t.String(), precioVenta: t.String() });
 
 // R4: nunca costo/utilidad/margen cuando quien consulta es VENDEDOR, ni
 // tampoco precioSugerido (revela el descuento) — el resto de los campos
@@ -556,6 +591,78 @@ export const ventas = new Elysia({ prefix: "/ventas" })
         200: t.Object({ paquetes: t.Array(esquemaPaqueteDisponible) }),
         409: esquemaError,
       },
+    },
+  )
+  // F3.4 — grid de /vender (paso 2, solo VENDEDOR): sin duración ni tipo de
+  // cliente, a diferencia de /plataformas y /paquetes arriba. Devuelve TODAS
+  // las plataformas/paquetes activos, deshabilitados-con-motivo en vez de
+  // ocultos (ver plataformasParaGrid/paquetesParaGrid). No filtra por rol:
+  // EMPLEADO/ADMIN pueden llamarla igual, simplemente su pantalla de hoy no
+  // lo hace.
+  .get(
+    "/plataformas/grid",
+    async ({ contexto }) => {
+      const cliente = prismaParaEmpresa(contexto.empresaId);
+      const plataformas = await plataformasParaGrid(cliente);
+      return { plataformas };
+    },
+    { response: { 200: t.Object({ plataformas: t.Array(esquemaPlataformaGrid) }) } },
+  )
+  .get(
+    "/paquetes/grid",
+    async ({ contexto }) => {
+      const cliente = prismaParaEmpresa(contexto.empresaId);
+      const paquetes = await paquetesParaGrid(cliente);
+      return { paquetes };
+    },
+    { response: { 200: t.Object({ paquetes: t.Array(esquemaPaqueteGrid) }) } },
+  )
+  // F3.4, 2.2 — el tipo de cliente SIEMPRE se resuelve con
+  // tipoClienteParaContexto, igual que /plataformas, /paquetes y POST /: un
+  // VENDEDOR compra siempre al tipo marcado paraVendedor=true sin importar
+  // qué tipoClienteId mande (se ignora para ese rol); EMPLEADO/ADMIN sí
+  // reciben las opciones del tipo que pidan. R4: select exhaustivo, nunca
+  // costo ni utilidad.
+  .get(
+    "/plataformas/:id/opciones",
+    async ({ contexto, params, query, set }) => {
+      const cliente = prismaParaEmpresa(contexto.empresaId);
+      const resuelto = await tipoClienteParaContexto(cliente, contexto, query.tipoClienteId);
+      if (resuelto.tipo === "sin_marca") {
+        set.status = 409;
+        return ERROR_TIPO_CLIENTE_SIN_MARCA;
+      }
+      const precios = await cliente.precio.findMany({
+        where: { activo: true, plataformaId: params.id, tipoClienteId: resuelto.id },
+        select: { duracionId: true, precioVenta: true },
+      });
+      return { opciones: precios.map((p) => ({ duracionId: p.duracionId, precioVenta: p.precioVenta.toString() })) };
+    },
+    {
+      params: t.Object({ id: t.String() }),
+      query: t.Object({ tipoClienteId: t.String() }),
+      response: { 200: t.Object({ opciones: t.Array(esquemaOpcionPrecio) }), 409: esquemaError },
+    },
+  )
+  .get(
+    "/paquetes/:id/opciones",
+    async ({ contexto, params, query, set }) => {
+      const cliente = prismaParaEmpresa(contexto.empresaId);
+      const resuelto = await tipoClienteParaContexto(cliente, contexto, query.tipoClienteId);
+      if (resuelto.tipo === "sin_marca") {
+        set.status = 409;
+        return ERROR_TIPO_CLIENTE_SIN_MARCA;
+      }
+      const precios = await cliente.precio.findMany({
+        where: { activo: true, paqueteId: params.id, tipoClienteId: resuelto.id },
+        select: { duracionId: true, precioVenta: true },
+      });
+      return { opciones: precios.map((p) => ({ duracionId: p.duracionId, precioVenta: p.precioVenta.toString() })) };
+    },
+    {
+      params: t.Object({ id: t.String() }),
+      query: t.Object({ tipoClienteId: t.String() }),
+      response: { 200: t.Object({ opciones: t.Array(esquemaOpcionPrecio) }), 409: esquemaError },
     },
   )
   .post(

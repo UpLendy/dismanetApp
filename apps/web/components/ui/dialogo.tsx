@@ -19,6 +19,13 @@ function Dialogo({
   textoCancelar = "Cancelar",
   varianteConfirmar = "destructivo",
   confirmando = false,
+  // F3.4 — el picker de ítems de VENDEDOR (paso 2 de /vender) reusa este
+  // componente, pero ahí la selección ocurre al hacer clic en una tarjeta
+  // de la grilla, no en un botón de confirmación aparte: con el footer de
+  // siempre quedaría un "Confirmar" que no confirma nada. Puramente
+  // aditivo — default false preserva el comportamiento de los 18 llamadores
+  // existentes.
+  ocultarConfirmar = false,
   onConfirmar,
   children,
 }: {
@@ -37,6 +44,7 @@ function Dialogo({
   textoCancelar?: string;
   varianteConfirmar?: "destructivo" | "principal";
   confirmando?: boolean;
+  ocultarConfirmar?: boolean;
   onConfirmar: () => void;
 }) {
   return (
@@ -66,9 +74,11 @@ function Dialogo({
                 {textoCancelar}
               </Boton>
             </AlertDialog.Cancel>
-            <Boton variante={varianteConfirmar} type="button" disabled={confirmando} onClick={onConfirmar}>
-              {confirmando ? "Procesando…" : textoConfirmar}
-            </Boton>
+            {ocultarConfirmar ? null : (
+              <Boton variante={varianteConfirmar} type="button" disabled={confirmando} onClick={onConfirmar}>
+                {confirmando ? "Procesando…" : textoConfirmar}
+              </Boton>
+            )}
           </div>
         </AlertDialog.Content>
       </AlertDialog.Portal>

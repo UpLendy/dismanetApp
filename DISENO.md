@@ -54,6 +54,21 @@ Del manual de marca del cliente (valores RGB tal cual el documento): rojo **#EB0
 
 **Revisar el 15% de azul** no cambia el uso existente de `--secundario`: sigue limitado a enlaces, el anillo de foco, el gráfico de 7 días, y fondos "suave" de pastillas/avisos — nunca un panel grande ni la acción principal. A ojo, en ninguna pantalla del admin el azul domina la composición.
 
+### Tonos de categoría — `/vender`, paso 1
+
+Las tres pastillas grandes de modo (UNIDAD / PAQUETE / PROMOCIÓN) necesitan distinguirse por color sin pisar los tokens de estado (`--bien`/`--aviso`/`--serio`/`--critico`, reservados — ver más abajo): una pastilla verde junto a una pastilla de estado "Activo" también verde enseñaría lo contrario de lo que significa. Dos tonos nuevos, uno por modo que lo necesita:
+
+| Rol | Claro | Oscuro | Uso |
+|---|---|---|---|
+| `--categoria-paquete-suave` | `#ECFEFF` | `#083344` | Fondo de la pastilla PAQUETE |
+| `--categoria-paquete-texto` | `#0F766E` | `#5EEAD4` | Texto/ícono sobre `--categoria-paquete-suave` — **5.26:1** claro, **9.06:1** oscuro |
+| `--categoria-promocion-suave` | `#FAF5FF` | `#2E1065` | Fondo de la pastilla PROMOCIÓN |
+| `--categoria-promocion-texto` | `#7E22CE` | `#E9D5FF` | Texto/ícono sobre `--categoria-promocion-suave` — **6.51:1** claro, **11.19:1** oscuro |
+
+La pastilla UNIDAD **no** recibe un tono nuevo: reutiliza `--primario-suave`/`--primario-texto` a propósito, porque UNIDAD es el tipo de venta más frecuente y ya tiene el rojo de marca como asociación. Las tres pastillas comparten entonces la misma forma (fondo suave + texto/ícono de color, nunca relleno sólido): VENDER sigue siendo la única acción de relleno sólido de la pantalla.
+
+Los dos tonos nuevos son deliberadamente distintos de `--secundario` (azul) además de los cuatro de estado, para no competir visualmente con la pastilla "Ocupada" ni con el anillo de foco (ambos `--secundario`).
+
 ### Superficies e ink
 
 | Rol | Claro | Oscuro |

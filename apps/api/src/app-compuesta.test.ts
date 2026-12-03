@@ -305,6 +305,28 @@ describe("App compuesta — las guardas de un router no se filtran a otros (regr
     }
   });
 
+  // F3.4 — /plataformas/grid, /paquetes/grid y /plataformas/:id/opciones son
+  // rutas nuevas del mismo router (mismo nivel de guarda VENDEDOR ya probado
+  // arriba, no una guarda nueva): confirma que tampoco se filtran con el
+  // resto de la app compuesta montada.
+  it("F3.4: un VENDEDOR también puede usar /ventas/plataformas/grid, /ventas/paquetes/grid y /ventas/plataformas/:id/opciones aunque /empresas y /cuentas también estén montados", async () => {
+    for (const ruta of ["/ventas/plataformas/grid", "/ventas/paquetes/grid"]) {
+      const respuesta = await get(ruta, cookieVendedor);
+      expect(respuesta.status).toBe(200);
+    }
+
+    const respuestaOpciones = await get(`/ventas/plataformas/${plataformaId}/opciones?tipoClienteId=${tipoClienteId}`, cookieVendedor);
+    expect(respuestaOpciones.status).toBe(200);
+    const cuerpoOpciones = (await respuestaOpciones.json()) as { opciones: Array<{ duracionId: string; precioVenta: string }> };
+    expect(cuerpoOpciones.opciones.find((o) => o.duracionId === duracionId)?.precioVenta).toBe("15000");
+
+    const respuestaOpcionesAdmin = await get(
+      `/ventas/plataformas/${plataformaId}/opciones?tipoClienteId=${tipoClienteId}`,
+      cookieAdmin,
+    );
+    expect(respuestaOpcionesAdmin.status).toBe(200);
+  });
+
   it("un ADMIN también puede usar /ventas (jerarquía de rol, no lista cerrada)", async () => {
     const respuesta = await get("/ventas/tipos-cliente", cookieAdmin);
     expect(respuesta.status).toBe(200);

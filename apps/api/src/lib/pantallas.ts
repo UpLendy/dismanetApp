@@ -339,6 +339,58 @@ export async function plataformasDisponibles(
   );
 }
 
+export interface PlataformaParaGrid {
+  id: string;
+  nombre: string;
+  condiciones: string | null;
+  logoUrl: string | null;
+  pantallasLibres: number;
+  tienePrecio: boolean;
+}
+
+/**
+ * F3.4 — grid de selección de /vender (paso 2, modo UNIDAD, solo VENDEDOR):
+ * a diferencia de plataformasDisponibles(duracionId, tipoClienteId), esta
+ * función no recibe duración ni tipo de cliente — en el flujo de grilla el
+ * vendedor elige la plataforma ANTES de elegir esos dos (ver
+ * GET /ventas/plataformas/:id/opciones en routes/ventas.ts). R5 ya
+ * garantiza que pantallasLibres no depende de la duración de una venta
+ * todavía no hecha, así que no hace falta pedirla aquí.
+ *
+ * Devuelve TODAS las plataformas activas, incluidas las de pantallasLibres
+ * 0 o tienePrecio false: el grid las muestra deshabilitadas con el motivo en
+ * vez de ocultarlas (si desaparecieran, el vendedor creería que no existen,
+ * no que están agotadas o sin precio configurado). No incluye
+ * pantallasPorReiniciar — ese conteo se quitó de la vista del VENDEDOR en
+ * una entrega anterior (F4.11) y este grid es exclusivo de ese rol.
+ */
+export async function plataformasParaGrid(cliente: ClienteEmpresa): Promise<PlataformaParaGrid[]> {
+  const plataformas = await cliente.plataforma.findMany({
+    where: { activa: true },
+    select: { id: true, nombre: true, condiciones: true, logoUrl: true },
+    orderBy: { nombre: "asc" },
+  });
+  if (plataformas.length === 0) return [];
+
+  const preciosActivos = await cliente.precio.findMany({
+    where: { activo: true, plataformaId: { in: plataformas.map((p) => p.id) } },
+    select: { plataformaId: true },
+    distinct: ["plataformaId"],
+  });
+  const plataformasConPrecio = new Set(preciosActivos.map((p) => p.plataformaId));
+
+  return Promise.all(
+    plataformas.map(async (plataforma) => {
+      const estados = await pantallasDisponibles(cliente, plataforma.id);
+      return {
+        ...plataforma,
+        pantallasLibres: estados.filter((e) => e.libre).length,
+        tienePrecio: plataformasConPrecio.has(plataforma.id),
+      };
+    }),
+  );
+}
+
 export interface PlataformaConInventario {
   id: string;
   nombre: string;

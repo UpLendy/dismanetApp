@@ -828,6 +828,7 @@ describe("Rutas de ventas (F6.11) — empresa sin TipoCliente marcado para VENDE
   let duracionSinMarcaId: string;
   let tipoClienteSinMarcaId: string;
   let plataformaSinMarcaId: string;
+  let paqueteSinMarcaId: string;
 
   let empresaConMarcaId: string;
 
@@ -886,6 +887,18 @@ describe("Rutas de ventas (F6.11) — empresa sin TipoCliente marcado para VENDE
       data: { empresaId: empresaSinMarcaId, plataformaId: plataformaSinMarcaId, duracionId: duracionSinMarcaId, costo: "9000" },
     });
 
+    // F3.4 — paquete de esta misma empresa sin marca, para probar que
+    // GET /ventas/paquetes/:id/opciones también responde 409 (no solo el
+    // de plataformas): no necesita Precio propio, tipoClienteParaContexto
+    // ya corta antes de llegar a esa consulta.
+    const paqueteSinMarca = await prismaRaw.paquete.create({
+      data: { empresaId: empresaSinMarcaId, nombre: "Combo (ventas-sin-marca.test)" },
+    });
+    paqueteSinMarcaId = paqueteSinMarca.id;
+    await prismaRaw.paquetePlataforma.create({
+      data: { empresaId: empresaSinMarcaId, paqueteId: paqueteSinMarcaId, plataformaId: plataformaSinMarcaId, cantidadPantallas: 1 },
+    });
+
     await prismaRaw.plantillaMensaje.create({
       data: { empresaId: empresaSinMarcaId, tipo: "UNIDAD", contenido: "Código {{codigoCompra}} - {{correo}} - {{clave}}" },
     });
@@ -906,6 +919,8 @@ describe("Rutas de ventas (F6.11) — empresa sin TipoCliente marcado para VENDE
     await prismaRaw.venta.deleteMany({ where: { empresaId: empresaSinMarcaId } });
     await prismaRaw.plantillaMensaje.deleteMany({ where: { empresaId: empresaSinMarcaId } });
     await prismaRaw.costoPlataforma.deleteMany({ where: { empresaId: empresaSinMarcaId } });
+    await prismaRaw.paquetePlataforma.deleteMany({ where: { empresaId: empresaSinMarcaId } });
+    await prismaRaw.paquete.deleteMany({ where: { empresaId: empresaSinMarcaId } });
     await prismaRaw.precio.deleteMany({ where: { empresaId: empresaSinMarcaId } });
     await prismaRaw.tipoCliente.deleteMany({ where: { empresaId: empresaSinMarcaId } });
     await prismaRaw.duracion.deleteMany({ where: { empresaId: empresaSinMarcaId } });
@@ -971,5 +986,385 @@ describe("Rutas de ventas (F6.11) — empresa sin TipoCliente marcado para VENDE
     expect(respuesta.status).toBe(201);
     const cuerpo = (await respuesta.json()) as { venta: { precioVenta: string } };
     expect(cuerpo.venta.precioVenta).toBe("18000");
+  });
+
+  // F3.4, Parte 3 — los dos endpoints nuevos de /opciones resuelven el tipo
+  // de cliente con el mismo tipoClienteParaContexto que /plataformas,
+  // /paquetes y POST /: deben cortar en 409 igual, no un 500 ni un fallback.
+  it("GET /ventas/plataformas/:id/opciones: un VENDEDOR sin tipo marcado recibe 409, nunca la marca de otra empresa", async () => {
+    const respuesta = await get(
+      `/ventas/plataformas/${plataformaSinMarcaId}/opciones?tipoClienteId=${tipoClienteSinMarcaId}`,
+      cookieVendedorSinMarca,
+    );
+    expect(respuesta.status).toBe(409);
+    const cuerpo = (await respuesta.json()) as { error: { codigo: string } };
+    expect(cuerpo.error.codigo).toBe("TIPO_CLIENTE_REVENDEDOR_NO_MARCADO");
+  });
+
+  it("GET /ventas/paquetes/:id/opciones: un VENDEDOR sin tipo marcado recibe 409, nunca la marca de otra empresa", async () => {
+    const respuesta = await get(
+      `/ventas/paquetes/${paqueteSinMarcaId}/opciones?tipoClienteId=${tipoClienteSinMarcaId}`,
+      cookieVendedorSinMarca,
+    );
+    expect(respuesta.status).toBe(409);
+    const cuerpo = (await respuesta.json()) as { error: { codigo: string } };
+    expect(cuerpo.error.codigo).toBe("TIPO_CLIENTE_REVENDEDOR_NO_MARCADO");
+  });
+
+  it("GET .../opciones: un EMPLEADO de la misma empresa sin marca no se ve afectado por R4 — recibe 200 (puede pedir el tipo que quiera)", async () => {
+    const plataformaOpciones = await get(
+      `/ventas/plataformas/${plataformaSinMarcaId}/opciones?tipoClienteId=${tipoClienteSinMarcaId}`,
+      cookieEmpleadoSinMarca,
+    );
+    expect(plataformaOpciones.status).toBe(200);
+
+    const paqueteOpciones = await get(
+      `/ventas/paquetes/${paqueteSinMarcaId}/opciones?tipoClienteId=${tipoClienteSinMarcaId}`,
+      cookieEmpleadoSinMarca,
+    );
+    expect(paqueteOpciones.status).toBe(200);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// F3.4 — grid de selección (paso 2 del nuevo /vender, solo VENDEDOR en el
+// front) y las opciones de duración/precio de un ítem puntual del grid
+// (paso 3). Mismo criterio de precio forzado que F6.11: lo que importa de
+// verdad es que /opciones nunca deje a un VENDEDOR comprar al tipo que él
+// mande, no la forma del grid en sí. El grid muestra TODO lo activo,
+// deshabilitado-con-motivo en vez de oculto (sin stock, sin precio, o un
+// paquete no armable) — eso se prueba aparte.
+// ---------------------------------------------------------------------------
+
+describe("Rutas de ventas (F3.4) — grid de selección y opciones de duración/precio", () => {
+  let empresaId: string;
+  let cookieAdmin: string;
+  let cookieEmpleado: string;
+  let cookieVendedor: string;
+  let duracionId: string;
+  let tipoNormalId: string;
+  let tipoRevendedorId: string;
+  let plataformaArmableId: string;
+  let plataformaSinStockId: string;
+  let plataformaSinPrecioId: string;
+  let paqueteArmableId: string;
+  let paqueteNoArmableId: string;
+
+  let empresaHermanaId: string;
+  let plataformaHermanaId: string;
+  let tipoClienteHermanaId: string;
+
+  beforeAll(async () => {
+    const hash = await argon2.hash(CONTRASENA, { type: argon2.argon2id });
+
+    const empresa = await prismaRaw.empresa.create({
+      data: { nombre: "Empresa ventas-grid-opciones (ventas.test)", prefijoCodigo: "VGO" },
+    });
+    empresaId = empresa.id;
+
+    const adminEmail = `admin-ventas-grid-opciones-${randomUUID()}@test.local`;
+    await prismaRaw.usuario.create({ data: { empresaId, email: adminEmail, passwordHash: hash, nombre: "Admin", rol: "ADMIN" } });
+    cookieAdmin = await iniciarSesion(adminEmail);
+
+    const empleadoEmail = `empleado-ventas-grid-opciones-${randomUUID()}@test.local`;
+    await prismaRaw.usuario.create({ data: { empresaId, email: empleadoEmail, passwordHash: hash, nombre: "Empleado", rol: "EMPLEADO" } });
+    cookieEmpleado = await iniciarSesion(empleadoEmail);
+
+    const vendedorEmail = `vendedor-ventas-grid-opciones-${randomUUID()}@test.local`;
+    await prismaRaw.usuario.create({ data: { empresaId, email: vendedorEmail, passwordHash: hash, nombre: "Vendedor", rol: "VENDEDOR" } });
+    cookieVendedor = await iniciarSesion(vendedorEmail);
+
+    const duracion = await prismaRaw.duracion.create({
+      data: { empresaId, nombre: "30 días (ventas-grid-opciones.test)", cantidad: 30, unidad: "DIAS" },
+    });
+    duracionId = duracion.id;
+
+    // "Cliente normal" (paraVendedor:false) y "Revendedor" (paraVendedor:true,
+    // más barato: así cualquier prueba que reciba el precio equivocado se
+    // nota de inmediato, nunca por coincidencia numérica) — mismo criterio
+    // que F6.11.
+    const tipoNormal = await prismaRaw.tipoCliente.create({
+      data: { empresaId, nombre: "Cliente normal (ventas-grid-opciones.test)", paraVendedor: false },
+    });
+    tipoNormalId = tipoNormal.id;
+
+    const tipoRevendedor = await prismaRaw.tipoCliente.create({
+      data: { empresaId, nombre: "Revendedor (ventas-grid-opciones.test)", paraVendedor: true },
+    });
+    tipoRevendedorId = tipoRevendedor.id;
+
+    // Plataforma "normal": 2 pantallas libres, con precio para ambos tipos —
+    // la que se usa para la prueba importante y para "armable" del paquete.
+    const plataformaArmable = await prismaRaw.plataforma.create({
+      data: {
+        empresaId,
+        nombre: "Netflix (ventas-grid-opciones.test)",
+        condiciones: "No comparte con otros dispositivos",
+        capacidadPantallas: 2,
+        usaPerfilPin: false,
+      },
+    });
+    plataformaArmableId = plataformaArmable.id;
+    const cuentaArmable = await prismaRaw.cuenta.create({
+      data: { empresaId, plataformaId: plataformaArmableId, correo: "netflix@ventas-grid-opciones.test", password: cifrar("clave"), capacidadPantallas: 2 },
+    });
+    await Promise.all(
+      [1, 2].map((numero) => prismaRaw.pantalla.create({ data: { empresaId, cuentaId: cuentaArmable.id, numero } })),
+    );
+    await prismaRaw.precio.create({
+      data: { empresaId, plataformaId: plataformaArmableId, duracionId, tipoClienteId: tipoNormalId, precioVenta: "20000", costo: "10000" },
+    });
+    await prismaRaw.precio.create({
+      data: { empresaId, plataformaId: plataformaArmableId, duracionId, tipoClienteId: tipoRevendedorId, precioVenta: "12000", costo: "10000" },
+    });
+
+    // Sin stock (0 pantallas creadas) pero SÍ con precio: el grid debe
+    // mostrarla deshabilitada por falta de stock, nunca oculta.
+    const plataformaSinStock = await prismaRaw.plataforma.create({
+      data: { empresaId, nombre: "HBO Max (ventas-grid-opciones.test)", capacidadPantallas: 1, usaPerfilPin: false },
+    });
+    plataformaSinStockId = plataformaSinStock.id;
+    await prismaRaw.precio.create({
+      data: { empresaId, plataformaId: plataformaSinStockId, duracionId, tipoClienteId: tipoRevendedorId, precioVenta: "9000", costo: "4000" },
+    });
+
+    // Con stock pero SIN ningún precio activo: el grid debe mostrarla
+    // deshabilitada por falta de precio, nunca oculta.
+    const plataformaSinPrecio = await prismaRaw.plataforma.create({
+      data: { empresaId, nombre: "Disney+ (ventas-grid-opciones.test)", capacidadPantallas: 1, usaPerfilPin: false },
+    });
+    plataformaSinPrecioId = plataformaSinPrecio.id;
+    const cuentaSinPrecio = await prismaRaw.cuenta.create({
+      data: { empresaId, plataformaId: plataformaSinPrecioId, correo: "disney@ventas-grid-opciones.test", password: cifrar("clave"), capacidadPantallas: 1 },
+    });
+    await prismaRaw.pantalla.create({ data: { empresaId, cuentaId: cuentaSinPrecio.id, numero: 1 } });
+
+    // Paquete armable (1 pantalla de plataformaArmable, hay 2 libres) y uno
+    // no armable (pide 5, nunca puede armarse con 2 libres) — ambos con
+    // precio, el no armable debe seguir apareciendo deshabilitado.
+    const paqueteArmable = await prismaRaw.paquete.create({ data: { empresaId, nombre: "Combo armable (ventas-grid-opciones.test)" } });
+    paqueteArmableId = paqueteArmable.id;
+    await prismaRaw.paquetePlataforma.create({
+      data: { empresaId, paqueteId: paqueteArmableId, plataformaId: plataformaArmableId, cantidadPantallas: 1 },
+    });
+    await prismaRaw.precio.create({
+      data: { empresaId, paqueteId: paqueteArmableId, duracionId, tipoClienteId: tipoNormalId, precioVenta: "25000", costo: "10000" },
+    });
+    await prismaRaw.precio.create({
+      data: { empresaId, paqueteId: paqueteArmableId, duracionId, tipoClienteId: tipoRevendedorId, precioVenta: "15000", costo: "10000" },
+    });
+
+    const paqueteNoArmable = await prismaRaw.paquete.create({ data: { empresaId, nombre: "Combo no armable (ventas-grid-opciones.test)" } });
+    paqueteNoArmableId = paqueteNoArmable.id;
+    await prismaRaw.paquetePlataforma.create({
+      data: { empresaId, paqueteId: paqueteNoArmableId, plataformaId: plataformaArmableId, cantidadPantallas: 5 },
+    });
+    await prismaRaw.precio.create({
+      data: { empresaId, paqueteId: paqueteNoArmableId, duracionId, tipoClienteId: tipoRevendedorId, precioVenta: "30000", costo: "20000" },
+    });
+
+    await prismaRaw.plantillaMensaje.create({
+      data: { empresaId, tipo: "UNIDAD", contenido: "Código {{codigoCompra}} - {{correo}} - {{clave}}" },
+    });
+
+    // R1 — empresa hermana con su propia plataforma, tipoCliente marcado y
+    // precio: sus ids nunca deben filtrar precios hacia la empresa de arriba
+    // a través de /opciones, aunque alguien los mande por query/params.
+    const empresaHermana = await prismaRaw.empresa.create({
+      data: { nombre: "Empresa hermana grid-opciones (ventas.test)", prefijoCodigo: "VGH" },
+    });
+    empresaHermanaId = empresaHermana.id;
+    const plataformaHermana = await prismaRaw.plataforma.create({
+      data: { empresaId: empresaHermanaId, nombre: "Netflix hermana (ventas-grid-opciones.test)", capacidadPantallas: 1, usaPerfilPin: false },
+    });
+    plataformaHermanaId = plataformaHermana.id;
+    const tipoClienteHermana = await prismaRaw.tipoCliente.create({
+      data: { empresaId: empresaHermanaId, nombre: "Revendedor hermana (ventas-grid-opciones.test)", paraVendedor: true },
+    });
+    tipoClienteHermanaId = tipoClienteHermana.id;
+    await prismaRaw.precio.create({
+      data: { empresaId: empresaHermanaId, plataformaId: plataformaHermanaId, duracionId, tipoClienteId: tipoClienteHermanaId, precioVenta: "77777", costo: "1000" },
+    });
+  });
+
+  afterAll(async () => {
+    await prismaRaw.precio.deleteMany({ where: { empresaId: empresaHermanaId } });
+    await prismaRaw.tipoCliente.deleteMany({ where: { empresaId: empresaHermanaId } });
+    await prismaRaw.plataforma.deleteMany({ where: { empresaId: empresaHermanaId } });
+    await prismaRaw.empresa.delete({ where: { id: empresaHermanaId } });
+
+    await prismaRaw.plantillaMensaje.deleteMany({ where: { empresaId } });
+    await prismaRaw.precio.deleteMany({ where: { empresaId } });
+    await prismaRaw.paquetePlataforma.deleteMany({ where: { empresaId } });
+    await prismaRaw.paquete.deleteMany({ where: { empresaId } });
+    await prismaRaw.tipoCliente.deleteMany({ where: { empresaId } });
+    await prismaRaw.duracion.deleteMany({ where: { empresaId } });
+    await prismaRaw.pantalla.deleteMany({ where: { empresaId } });
+    await prismaRaw.cuenta.deleteMany({ where: { empresaId } });
+    await prismaRaw.plataforma.deleteMany({ where: { empresaId } });
+    await prismaRaw.usuario.deleteMany({ where: { empresaId } });
+    await prismaRaw.empresa.delete({ where: { id: empresaId } });
+  });
+
+  async function get(ruta: string, cookie: string) {
+    return ventas.handle(new Request(`http://local${ruta}`, { headers: { cookie } }));
+  }
+
+  it("GET /ventas/plataformas/grid: trae todas las activas con pantallasLibres y tienePrecio, incluidas sin-stock y sin-precio (deshabilitadas con motivo, nunca ocultas)", async () => {
+    const respuesta = await get("/ventas/plataformas/grid", cookieVendedor);
+    expect(respuesta.status).toBe(200);
+    const cuerpo = (await respuesta.json()) as {
+      plataformas: Array<{ id: string; pantallasLibres: number; tienePrecio: boolean }>;
+    };
+
+    const armable = cuerpo.plataformas.find((p) => p.id === plataformaArmableId);
+    expect(armable).toBeDefined();
+    expect(armable?.pantallasLibres).toBe(2);
+    expect(armable?.tienePrecio).toBe(true);
+
+    const sinStock = cuerpo.plataformas.find((p) => p.id === plataformaSinStockId);
+    expect(sinStock).toBeDefined(); // deshabilitada por falta de stock, nunca oculta
+    expect(sinStock?.pantallasLibres).toBe(0);
+    expect(sinStock?.tienePrecio).toBe(true);
+
+    const sinPrecio = cuerpo.plataformas.find((p) => p.id === plataformaSinPrecioId);
+    expect(sinPrecio).toBeDefined(); // deshabilitada por falta de precio, nunca oculta
+    expect(sinPrecio?.pantallasLibres).toBe(1);
+    expect(sinPrecio?.tienePrecio).toBe(false);
+  });
+
+  it("GET /ventas/plataformas/grid: el JSON crudo nunca contiene pantallasPorReiniciar, costo ni utilidad", async () => {
+    const respuesta = await get("/ventas/plataformas/grid", cookieVendedor);
+    const texto = await respuesta.text();
+    expect(texto).not.toContain("pantallasPorReiniciar");
+    expect(texto).not.toContain("costo");
+    expect(texto).not.toContain("utilidad");
+  });
+
+  it("GET /ventas/paquetes/grid: trae todos los activos con componentes (nombrePlataforma + logoUrl), armable y tienePrecio, incluido el no armable (deshabilitado con motivo, nunca oculto)", async () => {
+    const respuesta = await get("/ventas/paquetes/grid", cookieVendedor);
+    expect(respuesta.status).toBe(200);
+    const cuerpo = (await respuesta.json()) as {
+      paquetes: Array<{
+        id: string;
+        armable: boolean;
+        tienePrecio: boolean;
+        componentes: Array<{ plataformaId: string; nombrePlataforma: string; logoUrl: string | null }>;
+      }>;
+    };
+
+    const armable = cuerpo.paquetes.find((p) => p.id === paqueteArmableId);
+    expect(armable).toBeDefined();
+    expect(armable?.armable).toBe(true);
+    expect(armable?.tienePrecio).toBe(true);
+    expect(armable?.componentes).toHaveLength(1);
+    expect(armable?.componentes[0]?.plataformaId).toBe(plataformaArmableId);
+    expect(armable?.componentes[0]?.nombrePlataforma).toBe("Netflix (ventas-grid-opciones.test)");
+
+    const noArmable = cuerpo.paquetes.find((p) => p.id === paqueteNoArmableId);
+    expect(noArmable).toBeDefined(); // deshabilitado por falta de stock suficiente, nunca oculto
+    expect(noArmable?.armable).toBe(false);
+    expect(noArmable?.tienePrecio).toBe(true);
+  });
+
+  it("GET /ventas/paquetes/grid: el JSON crudo nunca contiene costo ni utilidad", async () => {
+    const respuesta = await get("/ventas/paquetes/grid", cookieVendedor);
+    const texto = await respuesta.text();
+    expect(texto).not.toContain("costo");
+    expect(texto).not.toContain("utilidad");
+  });
+
+  it("GET /ventas/plataformas/:id/opciones — LA PRUEBA IMPORTANTE: un VENDEDOR que manda el tipoClienteId de 'Cliente normal' recibe igual el precio de revendedor", async () => {
+    const respuesta = await get(
+      `/ventas/plataformas/${plataformaArmableId}/opciones?tipoClienteId=${tipoNormalId}`,
+      cookieVendedor,
+    );
+    expect(respuesta.status).toBe(200);
+    const cuerpo = (await respuesta.json()) as { opciones: Array<{ duracionId: string; precioVenta: string }> };
+    expect(cuerpo.opciones).toHaveLength(1);
+    expect(cuerpo.opciones[0]?.duracionId).toBe(duracionId);
+    expect(cuerpo.opciones[0]?.precioVenta).toBe("12000"); // precio de Revendedor, NUNCA el de Cliente normal (20000)
+  });
+
+  it("GET /ventas/paquetes/:id/opciones — misma prueba importante para paquetes", async () => {
+    const respuesta = await get(
+      `/ventas/paquetes/${paqueteArmableId}/opciones?tipoClienteId=${tipoNormalId}`,
+      cookieVendedor,
+    );
+    expect(respuesta.status).toBe(200);
+    const cuerpo = (await respuesta.json()) as { opciones: Array<{ duracionId: string; precioVenta: string }> };
+    expect(cuerpo.opciones).toHaveLength(1);
+    expect(cuerpo.opciones[0]?.precioVenta).toBe("15000"); // precio de Revendedor, NUNCA el de Cliente normal (25000)
+  });
+
+  it("GET .../opciones: un EMPLEADO y un ADMIN sí reciben el precio del tipo que efectivamente pidieron", async () => {
+    const plataformaComoEmpleado = await get(
+      `/ventas/plataformas/${plataformaArmableId}/opciones?tipoClienteId=${tipoNormalId}`,
+      cookieEmpleado,
+    );
+    const opcionesEmpleado = (await plataformaComoEmpleado.json()) as { opciones: Array<{ precioVenta: string }> };
+    expect(opcionesEmpleado.opciones[0]?.precioVenta).toBe("20000");
+
+    const plataformaComoAdmin = await get(
+      `/ventas/plataformas/${plataformaArmableId}/opciones?tipoClienteId=${tipoRevendedorId}`,
+      cookieAdmin,
+    );
+    const opcionesAdmin = (await plataformaComoAdmin.json()) as { opciones: Array<{ precioVenta: string }> };
+    expect(opcionesAdmin.opciones[0]?.precioVenta).toBe("12000");
+
+    const paqueteComoEmpleado = await get(
+      `/ventas/paquetes/${paqueteArmableId}/opciones?tipoClienteId=${tipoNormalId}`,
+      cookieEmpleado,
+    );
+    const paqueteOpcionesEmpleado = (await paqueteComoEmpleado.json()) as { opciones: Array<{ precioVenta: string }> };
+    expect(paqueteOpcionesEmpleado.opciones[0]?.precioVenta).toBe("25000");
+
+    const paqueteComoAdmin = await get(
+      `/ventas/paquetes/${paqueteArmableId}/opciones?tipoClienteId=${tipoRevendedorId}`,
+      cookieAdmin,
+    );
+    const paqueteOpcionesAdmin = (await paqueteComoAdmin.json()) as { opciones: Array<{ precioVenta: string }> };
+    expect(paqueteOpcionesAdmin.opciones[0]?.precioVenta).toBe("15000");
+  });
+
+  it("GET .../opciones: el JSON crudo nunca contiene costo ni utilidad, para ningún rol", async () => {
+    for (const [ruta, cookie] of [
+      [`/ventas/plataformas/${plataformaArmableId}/opciones?tipoClienteId=${tipoRevendedorId}`, cookieVendedor],
+      [`/ventas/paquetes/${paqueteArmableId}/opciones?tipoClienteId=${tipoNormalId}`, cookieEmpleado],
+      [`/ventas/plataformas/${plataformaArmableId}/opciones?tipoClienteId=${tipoNormalId}`, cookieAdmin],
+    ] as const) {
+      const texto = await (await get(ruta, cookie)).text();
+      expect(texto).not.toContain("costo");
+      expect(texto).not.toContain("utilidad");
+    }
+  });
+
+  // R1 — un id de otra empresa (plataforma/paquete, o tipoCliente) jamás debe
+  // hacer que /opciones devuelva el precio de la empresa hermana: al estar
+  // scopeado por prismaParaEmpresa, el Precio de la hermana simplemente no
+  // puede coincidir con la empresa propia, así que el resultado correcto es
+  // una lista vacía — nunca un error que revele que el recurso existe en
+  // otra empresa, y nunca su precio.
+  it("GET .../opciones: aislamiento R1 — un plataformaId, paqueteId o tipoClienteId de la empresa hermana nunca filtra su precio", async () => {
+    const conPlataformaHermana = await get(
+      `/ventas/plataformas/${plataformaHermanaId}/opciones?tipoClienteId=${tipoRevendedorId}`,
+      cookieEmpleado,
+    );
+    expect(conPlataformaHermana.status).toBe(200);
+    const cuerpoConPlataformaHermana = (await conPlataformaHermana.json()) as { opciones: unknown[] };
+    expect(cuerpoConPlataformaHermana.opciones).toHaveLength(0);
+
+    const conTipoClienteHermana = await get(
+      `/ventas/plataformas/${plataformaArmableId}/opciones?tipoClienteId=${tipoClienteHermanaId}`,
+      cookieEmpleado,
+    );
+    expect(conTipoClienteHermana.status).toBe(200);
+    const cuerpoConTipoClienteHermana = (await conTipoClienteHermana.json()) as { opciones: unknown[] };
+    expect(cuerpoConTipoClienteHermana.opciones).toHaveLength(0);
+
+    const textoConPlataformaHermana = await (
+      await get(`/ventas/plataformas/${plataformaHermanaId}/opciones?tipoClienteId=${tipoRevendedorId}`, cookieEmpleado)
+    ).text();
+    expect(textoConPlataformaHermana).not.toContain("77777"); // precio de la empresa hermana, nunca debe aparecer
   });
 });

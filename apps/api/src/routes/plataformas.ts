@@ -16,6 +16,7 @@ const esquemaPlataforma = t.Object({
   nombre: t.String(),
   nombreMensaje: t.Union([t.String(), t.Null()]),
   condiciones: t.Union([t.String(), t.Null()]),
+  logoUrl: t.Union([t.String(), t.Null()]),
   capacidadPantallas: t.Number(),
   usaPerfilPin: t.Boolean(),
   usaCorreo: t.Boolean(),
@@ -35,6 +36,7 @@ interface FilaPlataforma {
   nombre: string;
   nombreMensaje: string | null;
   condiciones: string | null;
+  logoUrl: string | null;
   capacidadPantallas: number;
   usaPerfilPin: boolean;
   usaCorreo: boolean;
@@ -49,6 +51,7 @@ const respuestaPlataforma = (fila: FilaPlataforma) => ({
   nombre: fila.nombre,
   nombreMensaje: fila.nombreMensaje,
   condiciones: fila.condiciones,
+  logoUrl: fila.logoUrl,
   capacidadPantallas: fila.capacidadPantallas,
   usaPerfilPin: fila.usaPerfilPin,
   usaCorreo: fila.usaCorreo,
@@ -74,6 +77,7 @@ const cuerpoPlataforma = t.Object({
   nombre: t.String({ minLength: 1 }),
   nombreMensaje: t.Optional(t.String()),
   condiciones: t.Optional(t.String()),
+  logoUrl: t.Optional(t.String()),
   usaPerfilPin: t.Boolean(),
   usaCorreo: t.Optional(t.Boolean()),
   usaUsuario: t.Optional(t.Boolean()),
@@ -146,6 +150,7 @@ export const plataformas = new Elysia({ prefix: "/plataformas" })
             nombre: body.nombre,
             nombreMensaje: body.nombreMensaje ?? null,
             condiciones: body.condiciones ?? null,
+            logoUrl: body.logoUrl ?? null,
             // Nace en 0: sin plantilla todavía, no hay pantalla que ofrecer.
             // PUT /:id/pantallas la deriva de pantallas.length en cuanto se
             // carga la plantilla.
@@ -191,6 +196,7 @@ export const plataformas = new Elysia({ prefix: "/plataformas" })
             nombre: body.nombre,
             nombreMensaje: body.nombreMensaje ?? null,
             condiciones: body.condiciones ?? null,
+            logoUrl: body.logoUrl ?? null,
             // capacidadPantallas no se toca aquí: solo la deriva
             // PUT /:id/pantallas a partir de la plantilla.
             usaPerfilPin: body.usaPerfilPin,

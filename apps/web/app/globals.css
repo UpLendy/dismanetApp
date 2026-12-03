@@ -29,6 +29,12 @@
      (fondo claro) — ver Boton. */
   --secundario-contraste: #ffffff;
 
+  /* Tonos de categoría — /vender paso 1 (pastillas PAQUETE/PROMOCIÓN) */
+  --categoria-paquete-suave: #ecfeff;
+  --categoria-paquete-texto: #0f766e;
+  --categoria-promocion-suave: #faf5ff;
+  --categoria-promocion-texto: #7e22ce;
+
   /* Superficies e ink — valores claros (default) */
   --plano: #f7f7f8;
   --superficie: #ffffff;
@@ -111,6 +117,12 @@
   --secundario-suave: #12273f;
   --secundario-texto: #65acff;
   --secundario-contraste: #0d0d0d;
+
+  /* Tonos de categoría — valores oscuros elegidos, ver DISENO.md §2 */
+  --categoria-paquete-suave: #083344;
+  --categoria-paquete-texto: #5eead4;
+  --categoria-promocion-suave: #2e1065;
+  --categoria-promocion-texto: #e9d5ff;
 }
 
 @theme inline {
@@ -154,6 +166,10 @@
   --color-secundario-suave: var(--secundario-suave);
   --color-secundario-texto: var(--secundario-texto);
   --color-secundario-contraste: var(--secundario-contraste);
+  --color-categoria-paquete-suave: var(--categoria-paquete-suave);
+  --color-categoria-paquete-texto: var(--categoria-paquete-texto);
+  --color-categoria-promocion-suave: var(--categoria-promocion-suave);
+  --color-categoria-promocion-texto: var(--categoria-promocion-texto);
   --color-plano: var(--plano);
   --color-superficie: var(--superficie);
   --color-borde: var(--borde);
