@@ -128,9 +128,9 @@ export const empresas = new Elysia({ prefix: "/empresas" })
           // Tipos de cliente por defecto: sin al menos uno, el admin no
           // puede ni registrar un Precio (Precio exige tipoClienteId). El
           // admin los renombra o desactiva después.
-          for (const nombre of TIPOS_CLIENTE_POR_DEFECTO) {
+          for (const { nombre, paraVendedor } of TIPOS_CLIENTE_POR_DEFECTO) {
             await clienteEmpresa.tipoCliente.create({
-              data: datosSinEmpresa<Prisma.TipoClienteUncheckedCreateInput>({ nombre }),
+              data: datosSinEmpresa<Prisma.TipoClienteUncheckedCreateInput>({ nombre, paraVendedor }),
             });
           }
 

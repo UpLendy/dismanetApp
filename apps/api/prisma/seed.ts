@@ -237,14 +237,14 @@ async function main() {
 
   // -- Tipos de cliente --------------------------------------------------------
   const tipoClientePorNombre = new Map<string, { id: string }>();
-  for (const nombre of TIPOS_CLIENTE) {
+  for (const { nombre, paraVendedor } of TIPOS_CLIENTE) {
     const tipo = await obtenerOCrearPorNombre(
       () => prisma.tipoCliente.findFirst({ where: { empresaId: empresa.id, nombre } }),
-      () => prisma.tipoCliente.create({ data: { empresaId: empresa.id, nombre } }),
+      () => prisma.tipoCliente.create({ data: { empresaId: empresa.id, nombre, paraVendedor } }),
     );
     tipoClientePorNombre.set(nombre, tipo);
   }
-  console.log(`✔ Tipos de cliente: ${TIPOS_CLIENTE.join(", ")}`);
+  console.log(`✔ Tipos de cliente: ${TIPOS_CLIENTE.map((t) => t.nombre).join(", ")}`);
 
   // -- Duraciones (A.1) --------------------------------------------------------
   const duracionPorNombre = new Map<string, { id: string }>();

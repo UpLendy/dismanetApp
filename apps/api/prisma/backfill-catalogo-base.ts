@@ -37,9 +37,9 @@ async function main() {
 
     const tieneTiposCliente = (await cliente.tipoCliente.count()) > 0;
     if (!tieneTiposCliente) {
-      for (const nombre of TIPOS_CLIENTE_POR_DEFECTO) {
+      for (const { nombre, paraVendedor } of TIPOS_CLIENTE_POR_DEFECTO) {
         await cliente.tipoCliente.create({
-          data: datosSinEmpresa<Prisma.TipoClienteUncheckedCreateInput>({ nombre }),
+          data: datosSinEmpresa<Prisma.TipoClienteUncheckedCreateInput>({ nombre, paraVendedor }),
         });
       }
       console.log(`✔ ${empresa.nombre}: creados los ${TIPOS_CLIENTE_POR_DEFECTO.length} tipos de cliente por defecto.`);

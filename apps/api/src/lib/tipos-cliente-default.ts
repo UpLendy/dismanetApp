@@ -10,4 +10,12 @@
 // ya existían; si siguiera aquí, cada empresa nueva —y cada corrida del
 // backfill— lo volvería a crear activo, y el vendedor vería "Promoción" en
 // dos lugares con dos significados distintos. No agregarlo de vuelta.
-export const TIPOS_CLIENTE_POR_DEFECTO = ["Cliente normal", "Revendedor"] as const;
+//
+// "Revendedor" nace con `paraVendedor: true`: es el tipo que
+// tipoClienteParaContexto() le fuerza a todo usuario con rol VENDEDOR. La
+// migración 20261203150311 marcó así el "Revendedor" de las empresas que ya
+// existían; esta lista es la que mantiene esa marca en toda empresa nueva.
+export const TIPOS_CLIENTE_POR_DEFECTO = [
+  { nombre: "Cliente normal", paraVendedor: false },
+  { nombre: "Revendedor", paraVendedor: true },
+] as const;

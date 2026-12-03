@@ -7,6 +7,7 @@ import { paquetesDisponibles } from "../lib/paquetes.ts";
 import { realizarVenta, type EntradaVenta } from "../lib/ventas.ts";
 import { bloquearUsuarioParaVenta } from "../lib/bloqueo-usuario.ts";
 import { restriccionViolada } from "../lib/errores.ts";
+import { tipoClienteParaContexto } from "../lib/tipo-cliente-vendedor.ts";
 import {
   inicioDiaBogota,
   inicioMesBogota,
@@ -24,6 +25,18 @@ const esquemaError = t.Object({
   error: t.Object({ codigo: t.String(), mensaje: t.String() }),
 });
 
+// R4 — un VENDEDOR siempre compra al tipo de cliente marcado paraVendedor=true
+// de su empresa (ver tipoClienteParaContexto). Si ninguno está marcado, esto
+// es lo que se responde: nunca un 500, nunca un fallback silencioso a otro
+// tipo que le daría un precio que no es el de revendedor.
+const ERROR_TIPO_CLIENTE_SIN_MARCA = {
+  error: {
+    codigo: "TIPO_CLIENTE_REVENDEDOR_NO_MARCADO",
+    mensaje:
+      "Esta empresa no tiene marcado el tipo de cliente para revendedores. Un administrador debe marcarlo desde Configuración antes de que un vendedor pueda vender.",
+  },
+} as const;
+
 const esquemaTipoCliente = t.Object({ id: t.String(), nombre: t.String() });
 const esquemaDuracion = t.Object({ id: t.String(), nombre: t.String(), cantidad: t.Number(), unidad: t.String() });
 
@@ -32,9 +45,11 @@ const esquemaPlataformaDisponible = t.Object({
   nombre: t.String(),
   condiciones: t.Union([t.String(), t.Null()]),
   pantallasLibres: t.Number(),
-  // F4.11 — sin esto el vendedor ve 0 libres sin ninguna explicación de por
-  // qué: hay cuentas vencidas esperando a que ADMIN las reinicie.
-  pantallasPorReiniciar: t.Number(),
+  // F4.11 — sin esto el vendedor (EMPLEADO/ADMIN) ve 0 libres sin ninguna
+  // explicación de por qué: hay cuentas vencidas esperando a que ADMIN las
+  // reinicie. Para un VENDEDOR (revendedor externo) este dato es operación
+  // interna sin valor — se omite del todo, por eso es opcional.
+  pantallasPorReiniciar: t.Optional(t.Number()),
   precioVenta: t.String(),
 });
 
@@ -410,8 +425,22 @@ export const ventas = new Elysia({ prefix: "/ventas" })
   })
   .get(
     "/tipos-cliente",
-    async ({ contexto }) => {
+    async ({ contexto, set }) => {
       const cliente = prismaParaEmpresa(contexto.empresaId);
+
+      if (contexto.rol === Rol.VENDEDOR) {
+        const resuelto = await tipoClienteParaContexto(cliente, contexto, "");
+        if (resuelto.tipo === "sin_marca") {
+          set.status = 409;
+          return ERROR_TIPO_CLIENTE_SIN_MARCA;
+        }
+        const fila = await cliente.tipoCliente.findUnique({
+          where: { id: resuelto.id },
+          select: { id: true, nombre: true },
+        });
+        return { tiposCliente: fila ? [fila] : [] };
+      }
+
       const filas = await cliente.tipoCliente.findMany({
         where: { activo: true },
         orderBy: { nombre: "asc" },
@@ -419,7 +448,12 @@ export const ventas = new Elysia({ prefix: "/ventas" })
       });
       return { tiposCliente: filas };
     },
-    { response: { 200: t.Object({ tiposCliente: t.Array(esquemaTipoCliente) }) } },
+    {
+      response: {
+        200: t.Object({ tiposCliente: t.Array(esquemaTipoCliente) }),
+        409: esquemaError,
+      },
+    },
   )
   .get(
     "/duraciones",
@@ -436,46 +470,73 @@ export const ventas = new Elysia({ prefix: "/ventas" })
   )
   .get(
     "/plataformas",
-    async ({ contexto, query }) => {
+    async ({ contexto, query, set }) => {
       const cliente = prismaParaEmpresa(contexto.empresaId);
-      const disponibles = await plataformasDisponibles(cliente, query.duracionId, query.tipoClienteId);
+      const resuelto = await tipoClienteParaContexto(cliente, contexto, query.tipoClienteId);
+      if (resuelto.tipo === "sin_marca") {
+        set.status = 409;
+        return ERROR_TIPO_CLIENTE_SIN_MARCA;
+      }
+      const tipoClienteId = resuelto.id;
+
+      const disponibles = await plataformasDisponibles(cliente, query.duracionId, tipoClienteId);
       if (disponibles.length === 0) return { plataformas: [] };
 
       const precios = await cliente.precio.findMany({
         where: {
           activo: true,
           duracionId: query.duracionId,
-          tipoClienteId: query.tipoClienteId,
+          tipoClienteId,
           plataformaId: { in: disponibles.map((p) => p.id) },
         },
         select: { plataformaId: true, precioVenta: true },
       });
       const precioPorPlataforma = new Map(precios.map((p) => [p.plataformaId, p.precioVenta]));
 
+      // F4.11 — pantallasPorReiniciar es información de operación interna,
+      // irrelevante y potencialmente confusa para un VENDEDOR (revendedor
+      // externo): se omite por completo de la respuesta en vez de mandarla
+      // en 0, que tiene un significado distinto ("no hay nada por reiniciar").
+      const esVendedor = contexto.rol === Rol.VENDEDOR;
+
       return {
         plataformas: disponibles.map((p) => ({
-          ...p,
+          id: p.id,
+          nombre: p.nombre,
+          condiciones: p.condiciones,
+          pantallasLibres: p.pantallasLibres,
+          ...(esVendedor ? {} : { pantallasPorReiniciar: p.pantallasPorReiniciar }),
           precioVenta: (precioPorPlataforma.get(p.id) ?? "0").toString(),
         })),
       };
     },
     {
       query: t.Object({ duracionId: t.String(), tipoClienteId: t.String() }),
-      response: { 200: t.Object({ plataformas: t.Array(esquemaPlataformaDisponible) }) },
+      response: {
+        200: t.Object({ plataformas: t.Array(esquemaPlataformaDisponible) }),
+        409: esquemaError,
+      },
     },
   )
   .get(
     "/paquetes",
-    async ({ contexto, query }) => {
+    async ({ contexto, query, set }) => {
       const cliente = prismaParaEmpresa(contexto.empresaId);
-      const disponibles = await paquetesDisponibles(cliente, query.duracionId, query.tipoClienteId);
+      const resuelto = await tipoClienteParaContexto(cliente, contexto, query.tipoClienteId);
+      if (resuelto.tipo === "sin_marca") {
+        set.status = 409;
+        return ERROR_TIPO_CLIENTE_SIN_MARCA;
+      }
+      const tipoClienteId = resuelto.id;
+
+      const disponibles = await paquetesDisponibles(cliente, query.duracionId, tipoClienteId);
       if (disponibles.length === 0) return { paquetes: [] };
 
       const precios = await cliente.precio.findMany({
         where: {
           activo: true,
           duracionId: query.duracionId,
-          tipoClienteId: query.tipoClienteId,
+          tipoClienteId,
           paqueteId: { in: disponibles.map((p) => p.id) },
         },
         select: { paqueteId: true, precioVenta: true },
@@ -491,7 +552,10 @@ export const ventas = new Elysia({ prefix: "/ventas" })
     },
     {
       query: t.Object({ duracionId: t.String(), tipoClienteId: t.String() }),
-      response: { 200: t.Object({ paquetes: t.Array(esquemaPaqueteDisponible) }) },
+      response: {
+        200: t.Object({ paquetes: t.Array(esquemaPaqueteDisponible) }),
+        409: esquemaError,
+      },
     },
   )
   .post(
@@ -536,13 +600,25 @@ export const ventas = new Elysia({ prefix: "/ventas" })
         precioFinal = valor;
       }
 
+      const cliente = prismaParaEmpresa(contexto.empresaId);
+
+      // R4 — el tipo de cliente que cobra esta venta: para un VENDEDOR es
+      // siempre el marcado paraVendedor=true, sin importar qué mande el
+      // body (tipoClienteParaContexto lo ignora para ese rol).
+      const resuelto = await tipoClienteParaContexto(cliente, contexto, body.tipoClienteId);
+      if (resuelto.tipo === "sin_marca") {
+        set.status = 409;
+        return ERROR_TIPO_CLIENTE_SIN_MARCA;
+      }
+      const tipoClienteId = resuelto.id;
+
       const entrada: EntradaVenta =
         body.tipoVenta === "UNIDAD"
           ? {
               tipoVenta: "UNIDAD",
               plataformas: body.plataformas ?? [],
               duracionId: body.duracionId,
-              tipoClienteId: body.tipoClienteId,
+              tipoClienteId,
               celularCliente,
               precioFinal,
             }
@@ -550,11 +626,10 @@ export const ventas = new Elysia({ prefix: "/ventas" })
               tipoVenta: "PAQUETE",
               paqueteId: body.paqueteId ?? "",
               duracionId: body.duracionId,
-              tipoClienteId: body.tipoClienteId,
+              tipoClienteId,
               celularCliente,
             };
 
-      const cliente = prismaParaEmpresa(contexto.empresaId);
       const resultado = await cliente.$transaction((tx) =>
         realizarVenta(tx, contexto.empresaId!, contexto.usuarioId!, entrada),
       );

@@ -26,8 +26,9 @@ interface PlataformaDisponible {
   // F4.11 — pantallas vencidas esperando que ADMIN reinicie la cuenta. Sin
   // mostrar esto, una plataforma en 0 libres se ve igual que una sin
   // pantallas de verdad, y el vendedor no tiene forma de saber que es
-  // temporal.
-  pantallasPorReiniciar: number;
+  // temporal. Ausente para rol VENDEDOR (R4): es información de operación
+  // interna, el servidor ni la manda.
+  pantallasPorReiniciar?: number;
   precioVenta: string;
 }
 
@@ -48,7 +49,7 @@ function esPlataforma(p: ProductoDisponible): p is PlataformaDisponible {
 // "sin inventario": es temporal hasta que ADMIN reinicie la cuenta. Mostrar
 // ambas cifras evita que el vendedor la confunda con un producto muerto.
 function textoDisponibilidad(p: PlataformaDisponible): string {
-  return p.pantallasPorReiniciar > 0
+  return p.pantallasPorReiniciar !== undefined && p.pantallasPorReiniciar > 0
     ? `${p.pantallasLibres} libre(s) · ${p.pantallasPorReiniciar} por reiniciar`
     : `${p.pantallasLibres} libre(s)`;
 }
@@ -206,8 +207,11 @@ export default function PaginaVender() {
   const enviandoRef = useRef(false);
 
   useEffect(() => {
-    api.ventas["tipos-cliente"].get().then(({ data }) => {
+    api.ventas["tipos-cliente"].get().then(({ data, error: errorRespuesta }) => {
       if (data) setTiposCliente(data.tiposCliente);
+      // R4 — un VENDEDOR sin tipo de cliente marcado para revendedor recibe
+      // 409 acá: se muestra, no se traga en silencio.
+      else if (errorRespuesta) setError(mensajeDeError(errorRespuesta));
     });
     api.ventas.duraciones.get().then(({ data }) => {
       if (data) setDuraciones(data.duraciones);
@@ -217,6 +221,16 @@ export default function PaginaVender() {
     });
     cargarSaldoPropio();
   }, [cargarSaldoPropio]);
+
+  // R4 — un VENDEDOR siempre vende al tipo de cliente de revendedor: el
+  // selector (ver más abajo) se vuelve texto fijo, y aquí se preselecciona
+  // el único id que GET /ventas/tipos-cliente le devuelve a ese rol. Se
+  // vuelve a disparar si `elegirModo`/`nuevaVenta` resetean tipoClienteId.
+  useEffect(() => {
+    if (rol === "VENDEDOR" && !tipoClienteId && tiposCliente[0]) {
+      setTipoClienteId(tiposCliente[0].id);
+    }
+  }, [rol, tiposCliente, tipoClienteId]);
 
   // Paquete y Promoción son la misma categoría de producto a efectos de la
   // petición: un solo endpoint (`/ventas/paquetes`), una sola petición. El
@@ -617,16 +631,29 @@ export default function PaginaVender() {
         <div className="space-y-4">
           <div className="grid gap-4 sm:grid-cols-2">
             <Campo etiqueta="Tipo de cliente">
-              {(props) => (
-                <SelectCampo {...props} value={tipoClienteId} onChange={(e) => setTipoClienteId(e.target.value)}>
-                  <option value="">Selecciona…</option>
-                  {tiposCliente.map((tc) => (
-                    <option key={tc.id} value={tc.id}>
-                      {tc.nombre}
-                    </option>
-                  ))}
-                </SelectCampo>
-              )}
+              {(props) =>
+                // R4 — un VENDEDOR siempre compra al tipo de cliente de
+                // revendedor: no elige, por eso aquí es texto fijo en vez de
+                // un selector (ocultar el selector no es la regla; el
+                // servidor la fuerza igual aunque esto se quitara).
+                rol === "VENDEDOR" ? (
+                  <p
+                    {...props}
+                    className="flex h-10 w-full items-center rounded-control border border-borde bg-superficie px-3 text-sm text-ink"
+                  >
+                    {tiposCliente[0]?.nombre ?? "—"}
+                  </p>
+                ) : (
+                  <SelectCampo {...props} value={tipoClienteId} onChange={(e) => setTipoClienteId(e.target.value)}>
+                    <option value="">Selecciona…</option>
+                    {tiposCliente.map((tc) => (
+                      <option key={tc.id} value={tc.id}>
+                        {tc.nombre}
+                      </option>
+                    ))}
+                  </SelectCampo>
+                )
+              }
             </Campo>
 
             <Campo etiqueta="Duración">

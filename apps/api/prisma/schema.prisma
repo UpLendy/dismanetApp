@@ -253,6 +253,12 @@ model TipoCliente {
   empresaId String
   nombre    String
   activo    Boolean @default(true)
+  /// Marca el único tipo de cliente que se le fuerza a un VENDEDOR (revendedor
+  /// externo), sin depender de su nombre — un ADMIN puede renombrarlo desde
+  /// Configuración. Resuelto por `tipoClienteParaContexto()`. La unicidad
+  /// ("a lo sumo un activo marcado por empresa") es un índice único parcial
+  /// escrito a mano en la migración, no expresable en este DSL.
+  paraVendedor Boolean @default(false)
 
   empresa Empresa @relation(fields: [empresaId], references: [id])
 

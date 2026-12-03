@@ -153,7 +153,13 @@ describe("App compuesta — las guardas de un router no se filtran a otros (regr
       data: { empresaId, nombre: "30 días (app-compuesta.test)", cantidad: 30, unidad: "DIAS" },
     });
     duracionId = duracion.id;
-    const tipoCliente = await prismaRaw.tipoCliente.create({ data: { empresaId, nombre: "Nuevo (app-compuesta.test)" } });
+    // paraVendedor:true — desde F6.11 un VENDEDOR solo vende al tipo marcado
+    // de su empresa; este fixture se comparte con pruebas de VENDEDOR que
+    // venden de verdad (Entrega 9/10, selectores de /ventas), así que tiene
+    // que ser este.
+    const tipoCliente = await prismaRaw.tipoCliente.create({
+      data: { empresaId, nombre: "Nuevo (app-compuesta.test)", paraVendedor: true },
+    });
     tipoClienteId = tipoCliente.id;
     await prismaRaw.precio.create({
       data: { empresaId, plataformaId, duracionId, tipoClienteId, precioVenta: "15000", costo: "8000" },
