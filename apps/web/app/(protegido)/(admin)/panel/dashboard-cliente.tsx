@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { es } from "date-fns/locale";
-import { format, subDays } from "date-fns";
+import { format, isSameDay, startOfDay, subDays } from "date-fns";
 import { Receipt, Wallet, TrendingUp, MonitorPlay, ShoppingCart, CircleDollarSign, RefreshCw, RotateCcw } from "lucide-react";
 import { api } from "@/lib/api";
 import { contarCostosFaltantes, type CostosFaltantes } from "@/lib/costo-cero";
@@ -53,33 +53,21 @@ export default function DashboardClientePanel() {
   const [pantallasLibres, setPantallasLibres] = useState(0);
   const [cuentasPorReiniciar, setCuentasPorReiniciar] = useState(0);
   const [costosFaltantes, setCostosFaltantes] = useState<CostosFaltantes | null>(null);
-  const [ultimasVentas, setUltimasVentas] = useState<VentaAdmin[]>([]);
-  const [datosGrafico, setDatosGrafico] = useState<PuntoGrafico[]>([]);
+  const [ventas7Dias, setVentas7Dias] = useState<VentaAdmin[]>([]);
 
   const cargar = useCallback(async () => {
     setCargando(true);
     setError(null);
 
-    const hoy = format(new Date(), "yyyy-MM-dd");
-    const desdeGrafico = format(subDays(new Date(), 6), "yyyy-MM-dd");
+    const desde = startOfDay(subDays(new Date(), 6)).toISOString();
 
-    const [resTotales, resDisponibilidad, resListado, resPorReiniciar, resIngresosPorDia, costosFaltantesCargados] =
-      await Promise.all([
-        api.ventas.totales.get(),
-        api.disponibilidad.get(),
-        // "Últimas ventas" (slice de 10): sin filtro de fecha, esto sí es lo
-        // que la paginación debe darle — las más recientes de toda la
-        // empresa, ordenadas desc por fechaVenta (F4.13).
-        api.ventas.listado.get({ query: { take: 10 } }),
-        api.cuentas["por-reiniciar"].get(),
-        // Corrección de bug: el gráfico "Ingresos de los últimos 7 días" ya
-        // NO sale de filtrar en el cliente una lista paginada — ventas.listado
-        // solo trae 25 filas por página y con más ventas que eso en el rango,
-        // los días más viejos quedaban en cero. Ahora es un endpoint
-        // agregado en la base, un día por fila, con ceros incluidos.
-        api.ventas["ingresos-por-dia"].get({ query: { desde: desdeGrafico, hasta: hoy } }),
-        contarCostosFaltantes(),
-      ]);
+    const [resTotales, resDisponibilidad, resListado, resPorReiniciar, costosFaltantesCargados] = await Promise.all([
+      api.ventas.totales.get(),
+      api.disponibilidad.get(),
+      api.ventas.listado.get({ query: { desde } }),
+      api.cuentas["por-reiniciar"].get(),
+      contarCostosFaltantes(),
+    ]);
 
     if (resTotales.error || !resTotales.data) {
       setCargando(false);
@@ -96,28 +84,13 @@ export default function DashboardClientePanel() {
       setError(mensajeDeError(resListado.error));
       return;
     }
-    if (resIngresosPorDia.error || !resIngresosPorDia.data) {
-      setCargando(false);
-      setError(mensajeDeError(resIngresosPorDia.error));
-      return;
-    }
 
     setTotalesHoy(resTotales.data.hoy);
     setPantallasLibres(resDisponibilidad.data.disponibilidad.reduce((acc, p) => acc + p.libres, 0));
     // F4.11 — no bloquea el resto del dashboard si falla: es un badge
     // informativo, no una cifra financiera.
     setCuentasPorReiniciar(resPorReiniciar.data?.cuentas.length ?? 0);
-    setUltimasVentas(resListado.data.ventas);
-    setDatosGrafico(
-      resIngresosPorDia.data.dias.map((d) => ({
-        // "YYYY-MM-DDT00:00:00" sin "Z": JS lo parsea como medianoche LOCAL,
-        // no UTC — con "Z" (o sin hora), un usuario al oeste de Bogotá vería
-        // el día anterior.
-        etiqueta: format(new Date(`${d.dia}T00:00:00`), "EEE d", { locale: es }),
-        monto: Number(d.ingresos),
-        numeroVentas: d.numeroVentas,
-      })),
-    );
+    setVentas7Dias(resListado.data.ventas);
     setCostosFaltantes(costosFaltantesCargados);
 
     setCargando(false);
@@ -126,6 +99,18 @@ export default function DashboardClientePanel() {
   useEffect(() => {
     cargar();
   }, [cargar]);
+
+  const datosGrafico: PuntoGrafico[] = Array.from({ length: 7 }, (_, i) => {
+    const dia = subDays(new Date(), 6 - i);
+    const ventasDelDia = ventas7Dias.filter((v) => !v.anulada && isSameDay(new Date(v.fechaVenta), dia));
+    return {
+      etiqueta: format(dia, "EEE d", { locale: es }),
+      monto: ventasDelDia.reduce((acc, v) => acc + Number(v.precioVenta), 0),
+      numeroVentas: ventasDelDia.length,
+    };
+  });
+
+  const ultimasVentas = ventas7Dias.slice(0, 10);
 
   if (error) {
     return (
