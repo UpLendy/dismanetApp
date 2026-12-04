@@ -2,8 +2,9 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { Plus, Ban, RotateCcw, UserRound, Wallet, ChevronRight } from "lucide-react";
+import { Plus, Ban, RotateCcw, UserRound, Wallet, ChevronRight, KeyRound } from "lucide-react";
 import { api } from "@/lib/api";
+import { RANGO_ROL } from "@/lib/rol";
 import { Boton } from "@/components/ui/boton";
 import { Campo, EntradaCampo, SelectCampo } from "@/components/ui/campo";
 import { Aviso } from "@/components/ui/aviso";
@@ -79,6 +80,16 @@ export default function PaginaUsuarios() {
   );
   const [cargandoCarga, setCargandoCarga] = useState(false);
 
+  // Reasignar contraseña: quién soy yo decide a quién se le muestra el botón
+  // (rango estrictamente mayor, nunca a mí mismo) — solo UX, el API ya hace
+  // el control real (RANGO_INSUFICIENTE).
+  const [actor, setActor] = useState<{ id: string; rol: Rol } | null>(null);
+
+  const [reasignandoPasswordPara, setReasignandoPasswordPara] = useState<Usuario | null>(null);
+  const [nuevaPassword, setNuevaPassword] = useState("");
+  const [guardandoPassword, setGuardandoPassword] = useState(false);
+  const [avisoEntregaPassword, setAvisoEntregaPassword] = useState<string | null>(null);
+
   async function cargarUsuarios() {
     setCargandoLista(true);
     setErrorLista(null);
@@ -96,10 +107,56 @@ export default function PaginaUsuarios() {
     if (data) setCargos(data.cargos);
   }
 
+  async function cargarActor() {
+    const { data } = await api.auth.yo.get();
+    if (data) setActor({ id: data.usuario.id, rol: data.usuario.rol });
+  }
+
   useEffect(() => {
     cargarUsuarios();
     cargarCargos();
+    cargarActor();
   }, []);
+
+  function puedeReasignarPassword(usuario: Usuario): boolean {
+    if (!actor || usuario.id === actor.id) return false;
+    return RANGO_ROL[actor.rol] > RANGO_ROL[usuario.rol];
+  }
+
+  function abrirReasignarPassword(usuario: Usuario) {
+    setNuevaPassword("");
+    setReasignandoPasswordPara(usuario);
+  }
+
+  function cerrarReasignarPassword() {
+    setNuevaPassword("");
+    setReasignandoPasswordPara(null);
+  }
+
+  async function confirmarReasignarPassword() {
+    if (!reasignandoPasswordPara) return;
+    setGuardandoPassword(true);
+    const { error: errorRespuesta } = await api
+      .usuarios({ id: reasignandoPasswordPara.id })
+      .contrasena.patch({ password: nuevaPassword });
+    setGuardandoPassword(false);
+
+    // Nunca queda en el input, haya ido bien o mal.
+    const nombreObjetivo = reasignandoPasswordPara.nombre;
+    setNuevaPassword("");
+    setReasignandoPasswordPara(null);
+
+    if (errorRespuesta) {
+      setErrorFila(mensajeDeError(errorRespuesta));
+      return;
+    }
+
+    setErrorFila(null);
+    setAvisoEntregaPassword(
+      `Contraseña reasignada para ${nombreObjetivo}. Entrégasela por fuera del sistema (de palabra, por teléfono o por un canal que no sea este panel) — no queda guardada ni visible aquí.`,
+    );
+    cargarUsuarios();
+  }
 
   function abrirCrear() {
     setNombre("");
@@ -233,6 +290,12 @@ export default function PaginaUsuarios() {
 
       {errorFila ? <Aviso variante="critico">{errorFila}</Aviso> : null}
 
+      {avisoEntregaPassword ? (
+        <Aviso variante="info" accion={<Boton variante="contorno" tamano="sm" onClick={() => setAvisoEntregaPassword(null)}>Entendido</Boton>}>
+          {avisoEntregaPassword}
+        </Aviso>
+      ) : null}
+
       {errorLista ? (
         <Aviso
           variante="critico"
@@ -333,6 +396,12 @@ export default function PaginaUsuarios() {
                           </Link>
                         </Boton>
                       </>
+                    ) : null}
+                    {puedeReasignarPassword(usuario) ? (
+                      <Boton variante="contorno" tamano="sm" onClick={() => abrirReasignarPassword(usuario)}>
+                        <KeyRound />
+                        Reasignar contraseña
+                      </Boton>
                     ) : null}
                     {usuario.activo ? (
                       <Boton variante="destructivo" tamano="sm" onClick={() => setConfirmandoDesactivar(usuario)}>
@@ -468,6 +537,31 @@ export default function PaginaUsuarios() {
         confirmando={desactivando}
         onConfirmar={confirmarDesactivar}
       />
+
+      <Dialogo
+        abierto={!!reasignandoPasswordPara}
+        onCambiarAbierto={(abierto) => !abierto && cerrarReasignarPassword()}
+        titulo={reasignandoPasswordPara ? `Reasignar la contraseña de ${reasignandoPasswordPara.nombre}` : ""}
+        descripcion="La contraseña anterior deja de funcionar de inmediato y las sesiones que esta persona tenga abiertas se cierran."
+        textoConfirmar="Reasignar contraseña"
+        varianteConfirmar="principal"
+        confirmando={guardandoPassword}
+        onConfirmar={confirmarReasignarPassword}
+      >
+        <Campo etiqueta="Contraseña nueva" required ayuda="Mínimo 8 caracteres. Entrégasela a la persona fuera de este sistema.">
+          {(props) => (
+            <EntradaCampo
+              {...props}
+              required
+              minLength={8}
+              type="password"
+              autoComplete="new-password"
+              value={nuevaPassword}
+              onChange={(e) => setNuevaPassword(e.target.value)}
+            />
+          )}
+        </Campo>
+      </Dialogo>
     </div>
   );
 }

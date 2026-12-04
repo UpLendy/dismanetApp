@@ -4,7 +4,7 @@ import type { prismaRaw } from "../lib/prisma.ts";
 import { prismaParaEmpresa, datosSinEmpresa } from "../lib/prisma-empresa.ts";
 import { Prisma, Rol, TipoMovimientoSaldo } from "../generated/prisma/client.ts";
 import { restriccionViolada } from "../lib/errores.ts";
-import { requiereRol } from "../plugins/guardas.ts";
+import { requiereRol, RANGO_ROL } from "../plugins/guardas.ts";
 import { bloquearUsuarioParaVenta } from "../lib/bloqueo-usuario.ts";
 
 const esquemaError = t.Object({
@@ -19,6 +19,10 @@ const dineroPositivo = t.String({ pattern: PATRON_DINERO_POSITIVO.source });
 const dineroConSigno = t.String({ pattern: PATRON_DINERO_CON_SIGNO.source });
 
 const esquemaCargoAsignado = t.Union([t.Object({ id: t.String(), nombre: t.String() }), t.Null()]);
+
+// Compartido por POST / (contraseña inicial) y PATCH /:id/contrasena
+// (reasignación) — una sola regla de longitud, nunca duplicada.
+const esquemaPassword = t.String({ minLength: 8 });
 
 const esquemaUsuario = t.Object({
   id: t.String(),
@@ -205,7 +209,7 @@ export const usuarios = new Elysia({ prefix: "/usuarios" })
       body: t.Object({
         nombre: t.String({ minLength: 1 }),
         email: t.String({ format: "email" }),
-        password: t.String({ minLength: 8 }),
+        password: esquemaPassword,
         rol: t.Enum(Rol),
         cargoId: t.Optional(t.Union([t.String(), t.Null()])),
       }),
@@ -331,6 +335,86 @@ export const usuarios = new Elysia({ prefix: "/usuarios" })
         403: esquemaError,
         404: esquemaError,
         409: esquemaError,
+      },
+    },
+  )
+  // Reasignación de contraseña por un superior — hoy cada persona solo
+  // puede cambiar su PROPIA contraseña (PUT /perfil/contrasena) y para eso
+  // necesita la actual; si quien la creó se la puso mal, queda bloqueada
+  // para siempre, sin salida desde el panel. Esto desbloquea ese caso.
+  //
+  // Jerarquía MÁS ESTRICTA que la de /:id/rol a propósito, aunque reutiliza
+  // el mismo RANGO_ROL: cambiarle el rol a alguien es visible para él y
+  // reversible; reasignarle la contraseña es entrar a su cuenta y actuar en
+  // su nombre. Una es una etiqueta, la otra es suplantación. Por eso aquí
+  // "mismo rango" también se rechaza (un ADMIN no puede con otro ADMIN),
+  // mientras que en /:id/rol sí se permite hoy.
+  //
+  // "Estrictamente menor" y no "menor que el rol mínimo exigido por esta
+  // ruta" (que sería lo mismo que excluir solo igual-o-mayor-al-mínimo):
+  // así un SUPER_ADMIN puede desbloquear a un ADMIN que quedó bloqueado.
+  // Con "ADMIN no toca ADMIN" resuelto como regla aparte en vez de con el
+  // rango numérico, nadie podría destrabar a un ADMIN y el problema que
+  // esto resuelve reaparecería un nivel más arriba. Usar el número de
+  // RANGO_ROL (en vez de una lista de pares prohibidos) también hace que
+  // esto se generalice solo si algún día aparece un rol nuevo entre ADMIN y
+  // SUPER_ADMIN, sin tocar este archivo.
+  //
+  // DEUDA (fuera de esta entrega, a validar con el cliente): /:id/rol sí
+  // deja que un ADMIN le cambie el rol a otro ADMIN de su misma empresa —
+  // incluso degradarlo a VENDEDOR — y probablemente eso también está mal,
+  // pero es una decisión distinta.
+  .patch(
+    "/:id/contrasena",
+    async ({ params, body, contexto, set }) => {
+      if (params.id === contexto.usuarioId) {
+        set.status = 403;
+        return {
+          error: {
+            codigo: "AUTO_MODIFICACION",
+            mensaje: "No puedes reasignarte la contraseña a ti mismo; cámbiala desde tu perfil.",
+          },
+        };
+      }
+
+      const cliente = prismaParaEmpresa(contexto.empresaId);
+      const usuario = await cliente.usuario.findUnique({ where: { id: params.id } });
+      if (!usuario) {
+        set.status = 404;
+        return { error: { codigo: "USUARIO_NO_ENCONTRADO", mensaje: "El usuario no existe." } };
+      }
+
+      if (RANGO_ROL[contexto.rol!] <= RANGO_ROL[usuario.rol]) {
+        set.status = 403;
+        return {
+          error: {
+            codigo: "RANGO_INSUFICIENTE",
+            mensaje: "Solo puedes reasignar la contraseña de alguien de rango menor al tuyo.",
+          },
+        };
+      }
+
+      const passwordHash = await argon2.hash(body.password, { type: argon2.argon2id });
+      // Igual que PUT /perfil/contrasena: subir versionSesion es lo que
+      // invalida cualquier sesión abierta con la contraseña vieja (ver
+      // plugins/contexto.ts). A diferencia de ese endpoint, aquí el actor
+      // NO es el usuario afectado, así que no hay un JWT propio que
+      // resignar — la sesión de quien reasigna no se toca.
+      await cliente.usuario.update({
+        where: { id: params.id },
+        data: { passwordHash, versionSesion: { increment: 1 } },
+      });
+
+      // Nunca el hash ni la contraseña en la respuesta.
+      return { ok: true };
+    },
+    {
+      params: t.Object({ id: t.String() }),
+      body: t.Object({ password: esquemaPassword }),
+      response: {
+        200: t.Object({ ok: t.Boolean() }),
+        403: esquemaError,
+        404: esquemaError,
       },
     },
   )

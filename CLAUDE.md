@@ -155,7 +155,19 @@ Cualquier cambio a esta fórmula se aplica a los tres sitios de la lista en la m
 
 - **Enteros de la misma magnitud comparados contra un umbral: el redondeo decide si la comparación es alcanzable.** Cuando dos enteros salen de la misma cantidad real y se comparan entre sí, redondear cada uno por su lado puede volver la comparación imposible de satisfacer. `duracionSegundos` redondeado hacia arriba y `segundosVistos` truncado hacia abajo hacían que un video de 5,6 s registrara duración 6 con cobertura máxima 5 — 83%, por debajo del 95% exigido, para siempre. Redondear hacia el lado que mantiene la comparación satisfacible, y probar el caso corto (donde el margen de redondeo pesa), no solo el típico.
 
-- **No ejecutar `docker build` en la máquina del desarrollador.** Las imágenes las construyen los servicios remotos (Railway para `apps/api`, Netlify para `apps/web`) y un build local no verifica nada que su log no diga igual. Acá llenó el disco de la máquina dos veces, dejándola sin espacio para que el terminal creara archivos temporales. `docker compose up -d` para el Postgres de desarrollo sí está bien.
+- No ejecutar Docker en la máquina del desarrollador, ni `docker build` ni
+  `docker compose`. Las imágenes las construyen los servicios remotos
+  (Railway para apps/api, Netlify y Vercel para apps/web) y un build local
+  no verifica nada que su log no diga igual. Acá llenó el disco dos veces
+  —229 GB— y Docker Desktop lo sigue llenando con solo estar corriendo, no
+  solo al construir. Para las pruebas se usa el Postgres local de Homebrew
+  sobre la base dismanet_test; no toques .env ni docker-compose.yml.
+
+- **Problema conocido, sin resolver:** en el entorno local el login rebota
+  con `ORIGEN_NO_PERMITIDO` desde el proxy de Next. Por eso hoy nadie puede
+  probar la app completa de punta a punta en local — solo el backend
+  aislado (`bun test`, llamadas directas a los routers) y el build de
+  `apps/web` sirven como verificación hasta que esto se arregle.
 
 ---
 

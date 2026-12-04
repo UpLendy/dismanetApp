@@ -8,15 +8,16 @@ import argon2 from "argon2";
 import { prismaRaw } from "../lib/prisma.ts";
 import { auth } from "./auth.ts";
 import { usuarios } from "./usuarios.ts";
+import { perfil } from "./perfil.ts";
 
 const CONTRASENA = "Clave#Segura123";
 
-async function iniciarSesion(email: string): Promise<string> {
+async function iniciarSesion(email: string, password: string = CONTRASENA): Promise<string> {
   const respuesta = await auth.handle(
     new Request("http://local/auth/login", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ email, password: CONTRASENA }),
+      body: JSON.stringify({ email, password }),
     }),
   );
   const setCookie = respuesta.headers.get("set-cookie");
@@ -36,7 +37,16 @@ async function peticion(metodo: string, ruta: string, cookie: string, cuerpo?: u
   return { status: respuesta.status, cuerpo: texto ? JSON.parse(texto) : null };
 }
 
-describe("Reglas de negocio de /usuarios (c, d, f)", () => {
+// Probe de sesión ajena a /usuarios (que exige rol ADMIN): GET /perfil solo
+// exige estar autenticado, así que sirve para confirmar si una cookie sigue
+// siendo válida sin que un 403 por rol se confunda con un 401 por sesión
+// invalidada. Mismo patrón que perfil.test.ts.
+async function sesionSigueViva(cookie: string): Promise<boolean> {
+  const respuesta = await perfil.handle(new Request("http://local/perfil", { headers: { cookie } }));
+  return respuesta.status === 200;
+}
+
+describe("Reglas de negocio de /usuarios (c, d, f, g)", () => {
   let empresaUnAdminId: string;
   let adminUnicoId: string;
   let adminUnicoEmail: string;
@@ -212,6 +222,176 @@ describe("Reglas de negocio de /usuarios (c, d, f)", () => {
 
       const sinCambios = await prismaRaw.usuario.findUniqueOrThrow({ where: { id: objetivo.id } });
       expect(sinCambios.rol).toBe("VENDEDOR");
+    });
+  });
+
+  describe("g) reasignación de contraseña por un superior (PATCH /:id/contrasena)", () => {
+    it("la contraseña nueva funciona para iniciar sesión y la vieja deja de funcionar", async () => {
+      const objetivoEmail = `objetivo-password-${randomUUID()}@test.local`;
+      emailsUsuarios.push(objetivoEmail);
+      const hash = await argon2.hash(CONTRASENA, { type: argon2.argon2id });
+      const objetivo = await prismaRaw.usuario.create({
+        data: { empresaId: empresaDosAdminsId, email: objetivoEmail, passwordHash: hash, nombre: "Objetivo password", rol: "VENDEDOR" },
+      });
+
+      const cookieAdminA = await iniciarSesion(adminAEmail);
+      const nuevaContrasena = "ClaveReasignada#111";
+      const { status, cuerpo } = await peticion("PATCH", `/usuarios/${objetivo.id}/contrasena`, cookieAdminA, {
+        password: nuevaContrasena,
+      });
+      expect(status).toBe(200);
+
+      await expect(iniciarSesion(objetivoEmail, CONTRASENA)).rejects.toThrow();
+      const cookieNueva = await iniciarSesion(objetivoEmail, nuevaContrasena);
+      expect(cookieNueva).toBeTruthy();
+    });
+
+    it("la respuesta nunca incluye la contraseña ni el hash", async () => {
+      const objetivoEmail = `objetivo-respuesta-${randomUUID()}@test.local`;
+      emailsUsuarios.push(objetivoEmail);
+      const hash = await argon2.hash(CONTRASENA, { type: argon2.argon2id });
+      const objetivo = await prismaRaw.usuario.create({
+        data: { empresaId: empresaDosAdminsId, email: objetivoEmail, passwordHash: hash, nombre: "Objetivo respuesta", rol: "EMPLEADO" },
+      });
+
+      const cookieAdminA = await iniciarSesion(adminAEmail);
+      const nuevaContrasena = "ClaveQueNoDebeVerse#222";
+      const { status, cuerpo } = await peticion("PATCH", `/usuarios/${objetivo.id}/contrasena`, cookieAdminA, {
+        password: nuevaContrasena,
+      });
+      expect(status).toBe(200);
+      expect(Object.keys(cuerpo)).toEqual(["ok"]);
+      const textoRespuesta = JSON.stringify(cuerpo);
+      expect(textoRespuesta).not.toContain(nuevaContrasena);
+      expect(textoRespuesta.toLowerCase()).not.toContain("hash");
+      expect(textoRespuesta.toLowerCase()).not.toContain("$argon2");
+    });
+
+    it("invalida la sesión abierta del objetivo (versionSesion), sin tocar la sesión del actor", async () => {
+      const objetivoEmail = `objetivo-sesion-${randomUUID()}@test.local`;
+      emailsUsuarios.push(objetivoEmail);
+      const hash = await argon2.hash(CONTRASENA, { type: argon2.argon2id });
+      const objetivo = await prismaRaw.usuario.create({
+        data: { empresaId: empresaDosAdminsId, email: objetivoEmail, passwordHash: hash, nombre: "Objetivo sesión", rol: "VENDEDOR" },
+      });
+
+      const cookieObjetivo = await iniciarSesion(objetivoEmail);
+      const cookieAdminA = await iniciarSesion(adminAEmail);
+      expect(await sesionSigueViva(cookieObjetivo)).toBe(true);
+
+      const { status } = await peticion("PATCH", `/usuarios/${objetivo.id}/contrasena`, cookieAdminA, {
+        password: "ClaveQueInvalida#333",
+      });
+      expect(status).toBe(200);
+
+      expect(await sesionSigueViva(cookieObjetivo)).toBe(false);
+      expect(await sesionSigueViva(cookieAdminA)).toBe(true);
+
+      const versionActualizada = await prismaRaw.usuario.findUniqueOrThrow({ where: { id: objetivo.id } });
+      expect(versionActualizada.versionSesion).toBeGreaterThan(1);
+    });
+
+    it("un ADMIN no puede reasignarle la contraseña a otro ADMIN de su misma empresa (mismo rango)", async () => {
+      const cookieAdminA = await iniciarSesion(adminAEmail);
+      const { status, cuerpo } = await peticion("PATCH", `/usuarios/${adminBId}/contrasena`, cookieAdminA, {
+        password: "NoDeberiaAplicarse#444",
+      });
+      expect(status).toBe(403);
+      expect(cuerpo.error.codigo).toBe("RANGO_INSUFICIENTE");
+    });
+
+    it("un ADMIN no puede reasignarle la contraseña a un SUPER_ADMIN", async () => {
+      const cookieAdmin = await iniciarSesion(adminUnicoEmail);
+      const superAdmin = await prismaRaw.usuario.findUniqueOrThrow({ where: { email: emailSuperAdmin } });
+      const { status, cuerpo } = await peticion("PATCH", `/usuarios/${superAdmin.id}/contrasena`, cookieAdmin, {
+        password: "NoDeberiaAplicarse#555",
+      });
+      // El SUPER_ADMIN no tiene empresaId: para el cliente R1-scoped del
+      // ADMIN es como si no existiera, así que da 404 (igual que /:id/rol).
+      expect(status).toBe(404);
+      expect(cuerpo.error.codigo).toBe("USUARIO_NO_ENCONTRADO");
+    });
+
+    it("un SUPER_ADMIN sí puede reasignarle la contraseña a un ADMIN", async () => {
+      const nuevaContrasena = "ClaveDesdeSuperAdmin#666";
+      const { status, cuerpo } = await peticion("PATCH", `/usuarios/${adminUnicoId}/contrasena`, cookieSuperAdmin, {
+        password: nuevaContrasena,
+      });
+      expect(status).toBe(200);
+
+      const cookieNueva = await iniciarSesion(adminUnicoEmail, nuevaContrasena);
+      expect(cookieNueva).toBeTruthy();
+
+      // Se revierte para no afectar otras pruebas de este archivo.
+      const hash = await argon2.hash(CONTRASENA, { type: argon2.argon2id });
+      await prismaRaw.usuario.update({ where: { id: adminUnicoId }, data: { passwordHash: hash } });
+    });
+
+    it("un ADMIN no puede reasignarse la contraseña a sí mismo", async () => {
+      const cookieAdminA = await iniciarSesion(adminAEmail);
+      const admin = await prismaRaw.usuario.findUniqueOrThrow({ where: { email: adminAEmail } });
+      const { status, cuerpo } = await peticion("PATCH", `/usuarios/${admin.id}/contrasena`, cookieAdminA, {
+        password: "NoDeberiaAplicarse#777",
+      });
+      expect(status).toBe(403);
+      expect(cuerpo.error.codigo).toBe("AUTO_MODIFICACION");
+    });
+
+    it("un EMPLEADO recibe 403 (la ruta completa /usuarios exige rol ADMIN)", async () => {
+      const empleadoEmail = `empleado-contrasena-${randomUUID()}@test.local`;
+      emailsUsuarios.push(empleadoEmail);
+      const hash = await argon2.hash(CONTRASENA, { type: argon2.argon2id });
+      await prismaRaw.usuario.create({
+        data: { empresaId: empresaDosAdminsId, email: empleadoEmail, passwordHash: hash, nombre: "Empleado", rol: "EMPLEADO" },
+      });
+
+      const cookieEmpleado = await iniciarSesion(empleadoEmail);
+      const { status } = await peticion("PATCH", `/usuarios/${adminBId}/contrasena`, cookieEmpleado, {
+        password: "NoDeberiaAplicarse#888",
+      });
+      expect(status).toBe(403);
+    });
+
+    it("un VENDEDOR recibe 403 (la ruta completa /usuarios exige rol ADMIN)", async () => {
+      const vendedorEmail = `vendedor-contrasena-${randomUUID()}@test.local`;
+      emailsUsuarios.push(vendedorEmail);
+      const hash = await argon2.hash(CONTRASENA, { type: argon2.argon2id });
+      await prismaRaw.usuario.create({
+        data: { empresaId: empresaDosAdminsId, email: vendedorEmail, passwordHash: hash, nombre: "Vendedor", rol: "VENDEDOR" },
+      });
+
+      const cookieVendedor = await iniciarSesion(vendedorEmail);
+      const { status } = await peticion("PATCH", `/usuarios/${adminBId}/contrasena`, cookieVendedor, {
+        password: "NoDeberiaAplicarse#999",
+      });
+      expect(status).toBe(403);
+    });
+
+    it("menos de 8 caracteres: 422", async () => {
+      const cookieAdminA = await iniciarSesion(adminAEmail);
+      const { status } = await peticion("PATCH", `/usuarios/${adminBId}/contrasena`, cookieAdminA, {
+        password: "corta",
+      });
+      expect(status).toBe(422);
+    });
+
+    it("R1: un ADMIN no puede reasignar la contraseña de un usuario de otra empresa", async () => {
+      const objetivoEmail = `objetivo-r1-${randomUUID()}@test.local`;
+      emailsUsuarios.push(objetivoEmail);
+      const hashObjetivo = await argon2.hash(CONTRASENA, { type: argon2.argon2id });
+      const objetivo = await prismaRaw.usuario.create({
+        data: { empresaId: empresaEscaladaId, email: objetivoEmail, passwordHash: hashObjetivo, nombre: "Objetivo R1", rol: "VENDEDOR" },
+      });
+
+      const cookieAdminA = await iniciarSesion(adminAEmail);
+      const { status, cuerpo } = await peticion("PATCH", `/usuarios/${objetivo.id}/contrasena`, cookieAdminA, {
+        password: "NoDeberiaAplicarse#000",
+      });
+      expect(status).toBe(404);
+      expect(cuerpo.error.codigo).toBe("USUARIO_NO_ENCONTRADO");
+
+      const sinCambios = await prismaRaw.usuario.findUniqueOrThrow({ where: { id: objetivo.id } });
+      expect(sinCambios.passwordHash).toBe(hashObjetivo);
     });
   });
 });

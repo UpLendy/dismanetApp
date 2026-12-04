@@ -18,7 +18,10 @@ export const requiereAutenticacion = new Elysia({ name: "requiere-autenticacion"
 
 // SUPER_ADMIN puede operar dentro de cualquier empresa: jerarquía, no lista
 // cerrada de roles exactos. requiereRol(rol) exige ese rol como mínimo.
-const RANGO_ROL: Record<Rol, number> = {
+// Exportado: routes/usuarios.ts lo reutiliza para la jerarquía de
+// PATCH /:id/contrasena (rango estrictamente menor), que es más estricta
+// que la de PATCH /:id/rol.
+export const RANGO_ROL: Record<Rol, number> = {
   [Rol.VENDEDOR]: 0,
   [Rol.EMPLEADO]: 1,
   [Rol.ADMIN]: 2,

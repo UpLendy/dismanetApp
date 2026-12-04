@@ -1,6 +1,10 @@
 export type Rol = "VENDEDOR" | "EMPLEADO" | "ADMIN" | "SUPER_ADMIN";
 
-const RANGO_ROL: Record<Rol, number> = { VENDEDOR: 0, EMPLEADO: 1, ADMIN: 2, SUPER_ADMIN: 3 };
+// Exportado: la pantalla de usuarios lo reutiliza para decidir cuándo
+// mostrar "Reasignar contraseña" (rango estrictamente mayor, ver
+// PATCH /:id/contrasena en el API) — ocultar el botón es solo UX, el API
+// ya hace el control real.
+export const RANGO_ROL: Record<Rol, number> = { VENDEDOR: 0, EMPLEADO: 1, ADMIN: 2, SUPER_ADMIN: 3 };
 
 /**
  * Jerarquía, no lista cerrada de roles — igual que requiereRol en el API.
