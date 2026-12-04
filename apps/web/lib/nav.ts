@@ -1,5 +1,5 @@
 import type { ComponentType } from "react";
-import { ShoppingCart, Receipt, MonitorCheck, MonitorPlay, Tv, CalendarClock, CalendarDays, Clock3, Users2, Package, CircleDollarSign, UserCog, Building2, MessageSquareText, BarChart3, RotateCcw, Briefcase, FileText, Percent, ClipboardList, LayoutDashboard } from "lucide-react";
+import { ShoppingCart, Receipt, MonitorCheck, MonitorPlay, Tv, CalendarClock, CalendarDays, Clock3, Users2, Package, CircleDollarSign, UserCog, Building2, MessageSquareText, BarChart3, RotateCcw, Briefcase, FileText, Percent, ClipboardList, LayoutDashboard, Wallet } from "lucide-react";
 import type { Rol } from "@/lib/rol";
 
 export interface ItemNav {
@@ -51,6 +51,9 @@ const GRUPOS: GrupoNav[] = [
       // operación (mismo criterio que Calendario y Horas adicionales).
       { etiqueta: "Instrucciones", href: "/panel/instrucciones", icono: ClipboardList, rolMinimo: "EMPLEADO" },
       { etiqueta: "Cuentas", href: "/panel/cuentas", icono: MonitorPlay, rolMinimo: "EMPLEADO" },
+      // EMPLEADO solo recarga saldo de VENDEDOR; panel/usuarios (admin.
+      // completa de usuarios) sigue siendo ADMIN.
+      { etiqueta: "Recargar saldo", href: "/panel/saldos", icono: Wallet, rolMinimo: "EMPLEADO" },
       // rolMinimo en ADMIN a propósito: GET /cuentas/por-reiniciar exige
       // ADMIN (routes/cuentas.ts:342). Si ese endpoint se abre a EMPLEADO,
       // este valor cambia en la misma entrega, no antes.

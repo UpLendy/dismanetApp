@@ -89,19 +89,28 @@ const esquemaMovimientoSaldo = t.Object({
   ventaId: t.Union([t.String(), t.Null()]),
   nota: t.Union([t.String(), t.Null()]),
   creadoPorId: t.String(),
+  // Nombre de quien hizo el movimiento: sin esto, un ADMIN revisando el
+  // historial solo ve un cuid ilegible, y "queda registrado" no sirve como
+  // control real de quién entregó la plata. Null solo si el autor queda
+  // fuera del alcance R1 de esta empresa (p. ej. un SUPER_ADMIN, que no
+  // tiene empresaId propio) — mismo caso límite que ya existía.
+  creadoPorNombre: t.Union([t.String(), t.Null()]),
   createdAt: t.String(),
 });
 
-const respuestaMovimientoSaldo = (movimiento: {
-  id: string;
-  tipo: TipoMovimientoSaldo;
-  monto: Prisma.Decimal;
-  saldoResultante: Prisma.Decimal;
-  ventaId: string | null;
-  nota: string | null;
-  creadoPorId: string;
-  createdAt: Date;
-}) => ({
+const respuestaMovimientoSaldo = (
+  movimiento: {
+    id: string;
+    tipo: TipoMovimientoSaldo;
+    monto: Prisma.Decimal;
+    saldoResultante: Prisma.Decimal;
+    ventaId: string | null;
+    nota: string | null;
+    creadoPorId: string;
+    createdAt: Date;
+  },
+  creadoPorNombre: string | null,
+) => ({
   id: movimiento.id,
   tipo: movimiento.tipo,
   monto: movimiento.monto.toString(),
@@ -109,6 +118,7 @@ const respuestaMovimientoSaldo = (movimiento: {
   ventaId: movimiento.ventaId,
   nota: movimiento.nota,
   creadoPorId: movimiento.creadoPorId,
+  creadoPorNombre,
   createdAt: movimiento.createdAt.toISOString(),
 });
 
@@ -127,9 +137,14 @@ async function quedaSinAdminActivo(
 }
 
 export const usuarios = new Elysia({ prefix: "/usuarios" })
-  // Gestión de usuarios: ADMIN (o SUPER_ADMIN, jerarquía), dentro de su
-  // propia empresa (PRD sección 5.3).
-  .use(requiereRol(Rol.ADMIN))
+  // El router abre en EMPLEADO para dos rutas mínimas (recargar saldo a un
+  // VENDEDOR, y el listado acotado que esa pantalla necesita para
+  // poblarse) y escala a ADMIN más abajo para todo lo demás — mismo
+  // patrón de escalada a mitad de cadena que cuentas.ts y ventas.ts. Un
+  // EMPLEADO NUNCA debe llegar a crear usuarios, cambiar roles/cargos,
+  // desactivar o reasignar contraseñas: por eso esas rutas van después de
+  // la segunda guarda, no antes.
+  .use(requiereRol(Rol.EMPLEADO))
   .onBeforeHandle(({ contexto, set }) => {
     if (!contexto.empresaId) {
       set.status = 400;
@@ -141,6 +156,103 @@ export const usuarios = new Elysia({ prefix: "/usuarios" })
       };
     }
   })
+  // Listado mínimo para la pantalla de recarga de un EMPLEADO: solo
+  // VENDEDOR (los únicos con saldo) y solo los tres campos que esa
+  // pantalla necesita. Nunca reutiliza GET /, que es ADMIN y devuelve
+  // todo (email, rol, cargo, estado) de cualquier usuario de la empresa.
+  .get(
+    "/vendedores",
+    async ({ contexto }) => {
+      const cliente = prismaParaEmpresa(contexto.empresaId);
+      const filas = await cliente.usuario.findMany({
+        where: { rol: Rol.VENDEDOR },
+        orderBy: { nombre: "asc" },
+        select: { id: true, nombre: true, saldo: true },
+      });
+      return { vendedores: filas.map((f) => ({ id: f.id, nombre: f.nombre, saldo: f.saldo.toString() })) };
+    },
+    {
+      response: {
+        200: t.Object({
+          vendedores: t.Array(t.Object({ id: t.String(), nombre: t.String(), saldo: t.String() })),
+        }),
+      },
+    },
+  )
+  // Cargar saldo: mueve plata a favor del revendedor — plata que entró de
+  // verdad, a diferencia del ajuste (corrección arbitraria, sigue siendo
+  // solo ADMIN más abajo). Misma disciplina de bloqueo que la venta
+  // (lib/bloqueo-usuario.ts) — bloquear la fila de Usuario antes de leer
+  // su saldo, para no perder una carga concurrente con una venta o con
+  // otra carga sobre el mismo usuario.
+  //
+  // "Nadie se recarga a sí mismo" no necesita un chequeo aparte: el
+  // destinatario tiene que ser VENDEDOR (más abajo) y quien llega hasta
+  // aquí es EMPLEADO o ADMIN — ningún usuario tiene los dos roles a la
+  // vez, así que recargarse a sí mismo ya cae en USUARIO_SIN_SALDO.
+  .post(
+    "/:id/saldo/cargar",
+    async ({ params, body, contexto, set }) => {
+      const monto = new Prisma.Decimal(body.monto);
+      if (!monto.greaterThan(0)) {
+        set.status = 400;
+        return { error: { codigo: "MONTO_INVALIDO", mensaje: "El monto a cargar debe ser mayor que cero." } };
+      }
+
+      const cliente = prismaParaEmpresa(contexto.empresaId);
+      const resultado = await cliente.$transaction(async (tx) => {
+        const usuarioBloqueado = await bloquearUsuarioParaVenta(tx, contexto.empresaId!, params.id);
+        if (!usuarioBloqueado) return { tipo: "no_encontrado" as const };
+        if (usuarioBloqueado.rol !== Rol.VENDEDOR) return { tipo: "sin_saldo" as const };
+
+        const saldoResultante = usuarioBloqueado.saldo.plus(monto);
+        await tx.movimientoSaldo.create({
+          data: datosSinEmpresa<Prisma.MovimientoSaldoUncheckedCreateInput>({
+            usuarioId: params.id,
+            tipo: "CARGA",
+            monto,
+            saldoResultante,
+            nota: body.nota,
+            creadoPorId: contexto.usuarioId!,
+          }),
+        });
+        const usuario = await tx.usuario.update({
+          where: { id: params.id },
+          data: { saldo: saldoResultante },
+          include: SELECT_CARGO,
+        });
+        return { tipo: "ok" as const, usuario };
+      });
+
+      if (resultado.tipo === "no_encontrado") {
+        set.status = 404;
+        return { error: { codigo: "USUARIO_NO_ENCONTRADO", mensaje: "El usuario no existe." } };
+      }
+      if (resultado.tipo === "sin_saldo") {
+        set.status = 409;
+        return {
+          error: { codigo: "USUARIO_SIN_SALDO", mensaje: "Solo los revendedores (VENDEDOR) tienen saldo." },
+        };
+      }
+      return { usuario: respuestaUsuario(resultado.usuario) };
+    },
+    {
+      params: t.Object({ id: t.String() }),
+      body: t.Object({ monto: dineroPositivo, nota: t.Optional(t.String()) }),
+      response: {
+        200: t.Object({ usuario: esquemaUsuario }),
+        400: esquemaError,
+        404: esquemaError,
+        409: esquemaError,
+      },
+    },
+  )
+
+  // Todo lo demás (listar completo, crear, rol, cargo, desactivar,
+  // reactivar, contraseña, ajuste de saldo, historial de movimientos)
+  // sigue siendo exclusivo de ADMIN — mismo patrón de escalada de rol que
+  // cuentas.ts y ventas.ts.
+  .use(requiereRol(Rol.ADMIN))
   .get(
     "/",
     async ({ contexto }) => {
@@ -454,65 +566,6 @@ export const usuarios = new Elysia({ prefix: "/usuarios" })
       },
     },
   )
-  // Cargar saldo: mueve plata a favor del revendedor. Misma disciplina de
-  // bloqueo que la venta (lib/bloqueo-usuario.ts) — bloquear la fila de
-  // Usuario antes de leer su saldo, para no perder una carga concurrente con
-  // una venta o con otra carga sobre el mismo usuario.
-  .post(
-    "/:id/saldo/cargar",
-    async ({ params, body, contexto, set }) => {
-      const monto = new Prisma.Decimal(body.monto);
-      if (!monto.greaterThan(0)) {
-        set.status = 400;
-        return { error: { codigo: "MONTO_INVALIDO", mensaje: "El monto a cargar debe ser mayor que cero." } };
-      }
-
-      const cliente = prismaParaEmpresa(contexto.empresaId);
-      const resultado = await cliente.$transaction(async (tx) => {
-        const usuarioBloqueado = await bloquearUsuarioParaVenta(tx, contexto.empresaId!, params.id);
-        if (!usuarioBloqueado) return { tipo: "no_encontrado" as const };
-        if (usuarioBloqueado.rol !== Rol.VENDEDOR) return { tipo: "sin_saldo" as const };
-
-        const saldoResultante = usuarioBloqueado.saldo.plus(monto);
-        await tx.movimientoSaldo.create({
-          data: datosSinEmpresa<Prisma.MovimientoSaldoUncheckedCreateInput>({
-            usuarioId: params.id,
-            tipo: "CARGA",
-            monto,
-            saldoResultante,
-            nota: body.nota ?? null,
-            creadoPorId: contexto.usuarioId!,
-          }),
-        });
-        const actualizado = await tx.usuario.update({
-          where: { id: params.id },
-          data: { saldo: saldoResultante },
-          include: SELECT_CARGO,
-        });
-        return { tipo: "ok" as const, usuario: actualizado };
-      });
-
-      if (resultado.tipo === "no_encontrado") {
-        set.status = 404;
-        return { error: { codigo: "USUARIO_NO_ENCONTRADO", mensaje: "El usuario no existe." } };
-      }
-      if (resultado.tipo === "sin_saldo") {
-        set.status = 409;
-        return { error: { codigo: "USUARIO_SIN_SALDO", mensaje: "Este usuario no vende contra saldo." } };
-      }
-      return { usuario: respuestaUsuario(resultado.usuario) };
-    },
-    {
-      params: t.Object({ id: t.String() }),
-      body: t.Object({ monto: dineroPositivo, nota: t.Optional(t.String()) }),
-      response: {
-        200: t.Object({ usuario: esquemaUsuario }),
-        400: esquemaError,
-        404: esquemaError,
-        409: esquemaError,
-      },
-    },
-  )
   // Ajuste: corrección manual del saldo, con nota obligatoria (R3 — los
   // movimientos nunca se editan ni se borran; un error se corrige con un
   // movimiento nuevo, nunca modificando uno existente). Monto con signo:
@@ -557,7 +610,9 @@ export const usuarios = new Elysia({ prefix: "/usuarios" })
       }
       if (resultado.tipo === "sin_saldo") {
         set.status = 409;
-        return { error: { codigo: "USUARIO_SIN_SALDO", mensaje: "Este usuario no vende contra saldo." } };
+        return {
+          error: { codigo: "USUARIO_SIN_SALDO", mensaje: "Solo los revendedores (VENDEDOR) tienen saldo." },
+        };
       }
       return { usuario: respuestaUsuario(resultado.usuario) };
     },
@@ -586,7 +641,22 @@ export const usuarios = new Elysia({ prefix: "/usuarios" })
         where: { usuarioId: params.id },
         orderBy: { createdAt: "desc" },
       });
-      return { usuario: respuestaUsuario(usuario), movimientos: movimientos.map(respuestaMovimientoSaldo) };
+
+      // Un solo lookup por lote para todos los autores del historial, no
+      // uno por movimiento — mismo criterio que turnosActivos en GET /.
+      // R1-scoped (prismaParaEmpresa): si el autor fue un SUPER_ADMIN (sin
+      // empresaId propio), no aparece aquí y su nombre queda en null.
+      const idsAutores = [...new Set(movimientos.map((m) => m.creadoPorId))];
+      const autores = await cliente.usuario.findMany({
+        where: { id: { in: idsAutores } },
+        select: { id: true, nombre: true },
+      });
+      const nombrePorAutor = new Map(autores.map((a) => [a.id, a.nombre]));
+
+      return {
+        usuario: respuestaUsuario(usuario),
+        movimientos: movimientos.map((m) => respuestaMovimientoSaldo(m, nombrePorAutor.get(m.creadoPorId) ?? null)),
+      };
     },
     {
       params: t.Object({ id: t.String() }),

@@ -36,6 +36,7 @@ interface Movimiento {
   ventaId: string | null;
   nota: string | null;
   creadoPorId: string;
+  creadoPorNombre: string | null;
   createdAt: string;
 }
 
@@ -80,14 +81,13 @@ export default function PaginaDetalleUsuario() {
 
   const [usuario, setUsuario] = useState<Usuario | null>(null);
   const [movimientos, setMovimientos] = useState<Movimiento[]>([]);
-  const [nombresUsuarios, setNombresUsuarios] = useState<Record<string, string>>({});
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   async function cargar() {
     setCargando(true);
     setError(null);
-    const [respuesta, listado] = await Promise.all([api.usuarios({ id }).saldo.movimientos.get(), api.usuarios.get()]);
+    const respuesta = await api.usuarios({ id }).saldo.movimientos.get();
     setCargando(false);
 
     if (respuesta.error || !respuesta.data) {
@@ -96,9 +96,6 @@ export default function PaginaDetalleUsuario() {
     }
     setUsuario(respuesta.data.usuario);
     setMovimientos(respuesta.data.movimientos);
-    if (listado.data) {
-      setNombresUsuarios(Object.fromEntries(listado.data.usuarios.map((u) => [u.id, u.nombre])));
-    }
   }
 
   useEffect(() => {
@@ -269,7 +266,7 @@ export default function PaginaDetalleUsuario() {
                       {formatearPesos(movimiento.monto)}
                     </TablaCelda>
                     <TablaCelda className="text-right tabular-nums">{formatearPesos(movimiento.saldoResultante)}</TablaCelda>
-                    <TablaCelda>{nombresUsuarios[movimiento.creadoPorId] ?? "—"}</TablaCelda>
+                    <TablaCelda>{movimiento.creadoPorNombre ?? "—"}</TablaCelda>
                     <TablaCelda className="text-ink-muted">{movimiento.nota ?? "—"}</TablaCelda>
                   </TablaFila>
                 ))}

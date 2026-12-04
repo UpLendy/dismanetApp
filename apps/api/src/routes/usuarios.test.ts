@@ -126,6 +126,15 @@ describe("Reglas de negocio de /usuarios (c, d, f, g)", () => {
   });
 
   afterAll(async () => {
+    // MovimientoSaldo.creadoPorId no tiene cascade (el autor no es "dueño"
+    // del movimiento): hay que borrarlos antes de borrar los usuarios de
+    // prueba que actuaron como EMPLEADO/ADMIN en la nueva describe "h".
+    const idsUsuarios = (
+      await prismaRaw.usuario.findMany({ where: { email: { in: emailsUsuarios } }, select: { id: true } })
+    ).map((u) => u.id);
+    await prismaRaw.movimientoSaldo.deleteMany({
+      where: { OR: [{ usuarioId: { in: idsUsuarios } }, { creadoPorId: { in: idsUsuarios } }] },
+    });
     await prismaRaw.usuario.deleteMany({ where: { email: { in: emailsUsuarios } } });
     await prismaRaw.empresa.deleteMany({ where: { id: { in: idsEmpresas } } });
   });
@@ -337,7 +346,7 @@ describe("Reglas de negocio de /usuarios (c, d, f, g)", () => {
       expect(cuerpo.error.codigo).toBe("AUTO_MODIFICACION");
     });
 
-    it("un EMPLEADO recibe 403 (la ruta completa /usuarios exige rol ADMIN)", async () => {
+    it("un EMPLEADO recibe 403 (PATCH /:id/contrasena sigue exigiendo rol ADMIN)", async () => {
       const empleadoEmail = `empleado-contrasena-${randomUUID()}@test.local`;
       emailsUsuarios.push(empleadoEmail);
       const hash = await argon2.hash(CONTRASENA, { type: argon2.argon2id });
@@ -352,7 +361,7 @@ describe("Reglas de negocio de /usuarios (c, d, f, g)", () => {
       expect(status).toBe(403);
     });
 
-    it("un VENDEDOR recibe 403 (la ruta completa /usuarios exige rol ADMIN)", async () => {
+    it("un VENDEDOR recibe 403 (PATCH /:id/contrasena sigue exigiendo rol ADMIN)", async () => {
       const vendedorEmail = `vendedor-contrasena-${randomUUID()}@test.local`;
       emailsUsuarios.push(vendedorEmail);
       const hash = await argon2.hash(CONTRASENA, { type: argon2.argon2id });
@@ -392,6 +401,218 @@ describe("Reglas de negocio de /usuarios (c, d, f, g)", () => {
 
       const sinCambios = await prismaRaw.usuario.findUniqueOrThrow({ where: { id: objetivo.id } });
       expect(sinCambios.passwordHash).toBe(hashObjetivo);
+    });
+  });
+
+  describe("h) recarga de saldo: EMPLEADO en adelante, todo lo demás sigue solo ADMIN", () => {
+    it("un EMPLEADO recarga a un VENDEDOR: el saldo sube y el movimiento queda con su id en creadoPorId", async () => {
+      const hash = await argon2.hash(CONTRASENA, { type: argon2.argon2id });
+      const empleadoEmail = `empleado-recarga-${randomUUID()}@test.local`;
+      emailsUsuarios.push(empleadoEmail);
+      const empleado = await prismaRaw.usuario.create({
+        data: { empresaId: empresaDosAdminsId, email: empleadoEmail, passwordHash: hash, nombre: "Empleado recarga", rol: "EMPLEADO" },
+      });
+
+      const vendedorEmail = `vendedor-recarga-${randomUUID()}@test.local`;
+      emailsUsuarios.push(vendedorEmail);
+      const vendedor = await prismaRaw.usuario.create({
+        data: { empresaId: empresaDosAdminsId, email: vendedorEmail, passwordHash: hash, nombre: "Vendedor recarga", rol: "VENDEDOR" },
+      });
+
+      const cookieEmpleado = await iniciarSesion(empleadoEmail);
+      const { status, cuerpo } = await peticion("POST", `/usuarios/${vendedor.id}/saldo/cargar`, cookieEmpleado, {
+        monto: "150.00",
+      });
+      expect(status).toBe(200);
+      expect(cuerpo.usuario.saldo).toBe("150");
+
+      const movimiento = await prismaRaw.movimientoSaldo.findFirstOrThrow({
+        where: { usuarioId: vendedor.id },
+        orderBy: { createdAt: "desc" },
+      });
+      expect(movimiento.tipo).toBe("CARGA");
+      expect(movimiento.creadoPorId).toBe(empleado.id);
+    });
+
+    it("un EMPLEADO recibe 403 en crear usuario, cambiar rol, cambiar cargo, desactivar, reasignar contraseña y ajuste de saldo", async () => {
+      const hash = await argon2.hash(CONTRASENA, { type: argon2.argon2id });
+      const empleadoEmail = `empleado-permisos-${randomUUID()}@test.local`;
+      emailsUsuarios.push(empleadoEmail);
+      await prismaRaw.usuario.create({
+        data: { empresaId: empresaDosAdminsId, email: empleadoEmail, passwordHash: hash, nombre: "Empleado permisos", rol: "EMPLEADO" },
+      });
+
+      const vendedorEmail = `vendedor-permisos-${randomUUID()}@test.local`;
+      emailsUsuarios.push(vendedorEmail);
+      const vendedor = await prismaRaw.usuario.create({
+        data: { empresaId: empresaDosAdminsId, email: vendedorEmail, passwordHash: hash, nombre: "Vendedor permisos", rol: "VENDEDOR" },
+      });
+
+      const cookieEmpleado = await iniciarSesion(empleadoEmail);
+
+      const crear = await peticion("POST", "/usuarios", cookieEmpleado, {
+        nombre: "Intento creado por empleado",
+        email: `intento-crear-${randomUUID()}@test.local`,
+        password: CONTRASENA,
+        rol: "VENDEDOR",
+      });
+      expect(crear.status).toBe(403);
+
+      const rol = await peticion("PATCH", `/usuarios/${vendedor.id}/rol`, cookieEmpleado, { rol: "EMPLEADO" });
+      expect(rol.status).toBe(403);
+
+      const cargo = await peticion("PATCH", `/usuarios/${vendedor.id}/cargo`, cookieEmpleado, { cargoId: null });
+      expect(cargo.status).toBe(403);
+
+      const desactivar = await peticion("PATCH", `/usuarios/${vendedor.id}/desactivar`, cookieEmpleado);
+      expect(desactivar.status).toBe(403);
+
+      const contrasena = await peticion("PATCH", `/usuarios/${vendedor.id}/contrasena`, cookieEmpleado, {
+        password: "OtraClave#Nueva123",
+      });
+      expect(contrasena.status).toBe(403);
+
+      const ajuste = await peticion("POST", `/usuarios/${vendedor.id}/saldo/ajuste`, cookieEmpleado, {
+        monto: "10.00",
+        nota: "intento de ajuste por empleado",
+      });
+      expect(ajuste.status).toBe(403);
+    });
+
+    it("un EMPLEADO intentando recargarle a otro EMPLEADO o a un ADMIN: 409", async () => {
+      const hash = await argon2.hash(CONTRASENA, { type: argon2.argon2id });
+      const empleadoEmail = `empleado-409-${randomUUID()}@test.local`;
+      emailsUsuarios.push(empleadoEmail);
+      await prismaRaw.usuario.create({
+        data: { empresaId: empresaDosAdminsId, email: empleadoEmail, passwordHash: hash, nombre: "Empleado 409", rol: "EMPLEADO" },
+      });
+
+      const otroEmpleadoEmail = `empleado-objetivo-409-${randomUUID()}@test.local`;
+      emailsUsuarios.push(otroEmpleadoEmail);
+      const otroEmpleado = await prismaRaw.usuario.create({
+        data: { empresaId: empresaDosAdminsId, email: otroEmpleadoEmail, passwordHash: hash, nombre: "Otro empleado", rol: "EMPLEADO" },
+      });
+
+      const cookieEmpleado = await iniciarSesion(empleadoEmail);
+
+      const aEmpleado = await peticion("POST", `/usuarios/${otroEmpleado.id}/saldo/cargar`, cookieEmpleado, {
+        monto: "10.00",
+      });
+      expect(aEmpleado.status).toBe(409);
+      expect(aEmpleado.cuerpo.error.codigo).toBe("USUARIO_SIN_SALDO");
+
+      const aAdmin = await peticion("POST", `/usuarios/${adminBId}/saldo/cargar`, cookieEmpleado, {
+        monto: "10.00",
+      });
+      expect(aAdmin.status).toBe(409);
+      expect(aAdmin.cuerpo.error.codigo).toBe("USUARIO_SIN_SALDO");
+    });
+
+    it("un VENDEDOR recibe 403 al intentar recargar saldo", async () => {
+      const hash = await argon2.hash(CONTRASENA, { type: argon2.argon2id });
+      const vendedorEmail = `vendedor-403-${randomUUID()}@test.local`;
+      emailsUsuarios.push(vendedorEmail);
+      await prismaRaw.usuario.create({
+        data: { empresaId: empresaDosAdminsId, email: vendedorEmail, passwordHash: hash, nombre: "Vendedor 403", rol: "VENDEDOR" },
+      });
+
+      const otroVendedorEmail = `vendedor-objetivo-403-${randomUUID()}@test.local`;
+      emailsUsuarios.push(otroVendedorEmail);
+      const otroVendedor = await prismaRaw.usuario.create({
+        data: { empresaId: empresaDosAdminsId, email: otroVendedorEmail, passwordHash: hash, nombre: "Otro vendedor", rol: "VENDEDOR" },
+      });
+
+      const cookieVendedor = await iniciarSesion(vendedorEmail);
+      const { status } = await peticion("POST", `/usuarios/${otroVendedor.id}/saldo/cargar`, cookieVendedor, {
+        monto: "10.00",
+      });
+      expect(status).toBe(403);
+    });
+
+    it("GET /usuarios/vendedores: solo usuarios VENDEDOR, solo id/nombre/saldo", async () => {
+      const hash = await argon2.hash(CONTRASENA, { type: argon2.argon2id });
+      const empleadoEmail = `empleado-listado-${randomUUID()}@test.local`;
+      emailsUsuarios.push(empleadoEmail);
+      await prismaRaw.usuario.create({
+        data: { empresaId: empresaDosAdminsId, email: empleadoEmail, passwordHash: hash, nombre: "Empleado listado", rol: "EMPLEADO" },
+      });
+
+      const vendedorEmail = `vendedor-listado-${randomUUID()}@test.local`;
+      emailsUsuarios.push(vendedorEmail);
+      await prismaRaw.usuario.create({
+        data: {
+          empresaId: empresaDosAdminsId,
+          email: vendedorEmail,
+          passwordHash: hash,
+          nombre: "Vendedor listado",
+          rol: "VENDEDOR",
+          saldo: "25.50",
+        },
+      });
+
+      const cookieEmpleado = await iniciarSesion(empleadoEmail);
+      const { status, cuerpo } = await peticion("GET", "/usuarios/vendedores", cookieEmpleado);
+      expect(status).toBe(200);
+      expect(cuerpo.vendedores.length).toBeGreaterThan(0);
+      for (const v of cuerpo.vendedores) {
+        expect(Object.keys(v).sort()).toEqual(["id", "nombre", "saldo"]);
+      }
+      // Ni adminA ni adminB (ambos ADMIN de la misma empresa) aparecen en el listado.
+      expect(cuerpo.vendedores.some((v: { id: string }) => v.id === adminBId)).toBe(false);
+      const encontrado = cuerpo.vendedores.find((v: { nombre: string }) => v.nombre === "Vendedor listado");
+      expect(encontrado.saldo).toBe("25.5");
+    });
+
+    it("GET /usuarios/:id/saldo/movimientos incluye el nombre de quien hizo cada movimiento", async () => {
+      const hash = await argon2.hash(CONTRASENA, { type: argon2.argon2id });
+      const empleadoEmail = `empleado-nombre-${randomUUID()}@test.local`;
+      emailsUsuarios.push(empleadoEmail);
+      const empleado = await prismaRaw.usuario.create({
+        data: { empresaId: empresaDosAdminsId, email: empleadoEmail, passwordHash: hash, nombre: "Empleado con nombre", rol: "EMPLEADO" },
+      });
+
+      const vendedorEmail = `vendedor-nombre-${randomUUID()}@test.local`;
+      emailsUsuarios.push(vendedorEmail);
+      const vendedor = await prismaRaw.usuario.create({
+        data: { empresaId: empresaDosAdminsId, email: vendedorEmail, passwordHash: hash, nombre: "Vendedor con nombre", rol: "VENDEDOR" },
+      });
+
+      const cookieEmpleado = await iniciarSesion(empleadoEmail);
+      const carga = await peticion("POST", `/usuarios/${vendedor.id}/saldo/cargar`, cookieEmpleado, { monto: "20.00" });
+      expect(carga.status).toBe(200);
+
+      const cookieAdminA = await iniciarSesion(adminAEmail);
+      const { status, cuerpo } = await peticion("GET", `/usuarios/${vendedor.id}/saldo/movimientos`, cookieAdminA);
+      expect(status).toBe(200);
+      expect(cuerpo.movimientos[0].creadoPorId).toBe(empleado.id);
+      expect(cuerpo.movimientos[0].creadoPorNombre).toBe("Empleado con nombre");
+    });
+
+    it("R1: un EMPLEADO no ve ni puede recargar a un VENDEDOR de otra empresa", async () => {
+      const hash = await argon2.hash(CONTRASENA, { type: argon2.argon2id });
+      const empleadoEmail = `empleado-r1-${randomUUID()}@test.local`;
+      emailsUsuarios.push(empleadoEmail);
+      await prismaRaw.usuario.create({
+        data: { empresaId: empresaDosAdminsId, email: empleadoEmail, passwordHash: hash, nombre: "Empleado R1", rol: "EMPLEADO" },
+      });
+
+      const vendedorOtraEmpresaEmail = `vendedor-otra-empresa-${randomUUID()}@test.local`;
+      emailsUsuarios.push(vendedorOtraEmpresaEmail);
+      const vendedorOtraEmpresa = await prismaRaw.usuario.create({
+        data: { empresaId: empresaEscaladaId, email: vendedorOtraEmpresaEmail, passwordHash: hash, nombre: "Vendedor otra empresa", rol: "VENDEDOR" },
+      });
+
+      const cookieEmpleado = await iniciarSesion(empleadoEmail);
+
+      const recarga = await peticion("POST", `/usuarios/${vendedorOtraEmpresa.id}/saldo/cargar`, cookieEmpleado, {
+        monto: "10.00",
+      });
+      expect(recarga.status).toBe(404);
+      expect(recarga.cuerpo.error.codigo).toBe("USUARIO_NO_ENCONTRADO");
+
+      const listado = await peticion("GET", "/usuarios/vendedores", cookieEmpleado);
+      expect(listado.status).toBe(200);
+      expect(listado.cuerpo.vendedores.some((v: { id: string }) => v.id === vendedorOtraEmpresa.id)).toBe(false);
     });
   });
 });
