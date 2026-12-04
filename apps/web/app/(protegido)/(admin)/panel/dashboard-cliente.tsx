@@ -3,9 +3,10 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { es } from "date-fns/locale";
-import { format, isSameDay, startOfDay, subDays } from "date-fns";
+import { format, startOfDay, subDays } from "date-fns";
 import { Receipt, Wallet, TrendingUp, MonitorPlay, ShoppingCart, CircleDollarSign, RefreshCw, RotateCcw } from "lucide-react";
 import { api } from "@/lib/api";
+import { fechaLocalDeApi, hoyBogotaISO, sumarDiasISO } from "@/lib/bogota";
 import { contarCostosFaltantes, type CostosFaltantes } from "@/lib/costo-cero";
 import { AvisoCostoFaltante } from "@/components/aviso-costo-faltante";
 import { Tarjeta, TarjetaCabecera } from "@/components/ui/tarjeta";
@@ -27,6 +28,12 @@ interface VentaAdmin {
   fechaVenta: string;
   anulada: boolean;
   vendedor: { id: string; nombre: string };
+}
+
+interface IngresoDia {
+  dia: string;
+  numeroVentas: number;
+  ingresos: string;
 }
 
 function formatearPesos(valor: string): string {
@@ -53,18 +60,22 @@ export default function DashboardClientePanel() {
   const [pantallasLibres, setPantallasLibres] = useState(0);
   const [cuentasPorReiniciar, setCuentasPorReiniciar] = useState(0);
   const [costosFaltantes, setCostosFaltantes] = useState<CostosFaltantes | null>(null);
-  const [ventas7Dias, setVentas7Dias] = useState<VentaAdmin[]>([]);
+  const [ventasRecientes, setVentasRecientes] = useState<VentaAdmin[]>([]);
+  const [ingresosPorDia, setIngresosPorDia] = useState<IngresoDia[]>([]);
 
   const cargar = useCallback(async () => {
     setCargando(true);
     setError(null);
 
-    const desde = startOfDay(subDays(new Date(), 6)).toISOString();
+    const desdeListado = startOfDay(subDays(new Date(), 6)).toISOString();
+    const hastaGrafico = hoyBogotaISO();
+    const desdeGrafico = sumarDiasISO(hastaGrafico, -6);
 
-    const [resTotales, resDisponibilidad, resListado, resPorReiniciar, costosFaltantesCargados] = await Promise.all([
+    const [resTotales, resDisponibilidad, resListado, resIngresos, resPorReiniciar, costosFaltantesCargados] = await Promise.all([
       api.ventas.totales.get(),
       api.disponibilidad.get(),
-      api.ventas.listado.get({ query: { desde } }),
+      api.ventas.listado.get({ query: { desde: desdeListado } }),
+      api.ventas["ingresos-por-dia"].get({ query: { desde: desdeGrafico, hasta: hastaGrafico } }),
       api.cuentas["por-reiniciar"].get(),
       contarCostosFaltantes(),
     ]);
@@ -84,13 +95,19 @@ export default function DashboardClientePanel() {
       setError(mensajeDeError(resListado.error));
       return;
     }
+    if (resIngresos.error || !resIngresos.data) {
+      setCargando(false);
+      setError(mensajeDeError(resIngresos.error));
+      return;
+    }
 
     setTotalesHoy(resTotales.data.hoy);
     setPantallasLibres(resDisponibilidad.data.disponibilidad.reduce((acc, p) => acc + p.libres, 0));
     // F4.11 — no bloquea el resto del dashboard si falla: es un badge
     // informativo, no una cifra financiera.
     setCuentasPorReiniciar(resPorReiniciar.data?.cuentas.length ?? 0);
-    setVentas7Dias(resListado.data.ventas);
+    setVentasRecientes(resListado.data.ventas);
+    setIngresosPorDia(resIngresos.data.dias);
     setCostosFaltantes(costosFaltantesCargados);
 
     setCargando(false);
@@ -100,17 +117,17 @@ export default function DashboardClientePanel() {
     cargar();
   }, [cargar]);
 
-  const datosGrafico: PuntoGrafico[] = Array.from({ length: 7 }, (_, i) => {
-    const dia = subDays(new Date(), 6 - i);
-    const ventasDelDia = ventas7Dias.filter((v) => !v.anulada && isSameDay(new Date(v.fechaVenta), dia));
-    return {
-      etiqueta: format(dia, "EEE d", { locale: es }),
-      monto: ventasDelDia.reduce((acc, v) => acc + Number(v.precioVenta), 0),
-      numeroVentas: ventasDelDia.length,
-    };
-  });
+  // d.dia viaja como "YYYY-MM-DD" pero Eden Treaty puede revivirlo como Date
+  // sin avisar (ver fechaLocalDeApi en lib/bogota.ts) — de ahí el bug de
+  // producción que esto reemplaza (RangeError: Invalid time value al armar
+  // la plantilla `${d.dia}T00:00:00` sobre un Date).
+  const datosGrafico: PuntoGrafico[] = ingresosPorDia.map((d) => ({
+    etiqueta: format(fechaLocalDeApi(d.dia), "EEE d", { locale: es }),
+    monto: Number(d.ingresos),
+    numeroVentas: d.numeroVentas,
+  }));
 
-  const ultimasVentas = ventas7Dias.slice(0, 10);
+  const ultimasVentas = ventasRecientes.slice(0, 10);
 
   if (error) {
     return (

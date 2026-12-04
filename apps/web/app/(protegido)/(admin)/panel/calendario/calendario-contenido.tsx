@@ -7,6 +7,7 @@ import { satisfaceRol, type Rol } from "@/lib/rol";
 import {
   bogotaAInstanteUTC,
   fechaBogotaDeInstante,
+  fechaIsoDeApi,
   horaBogotaDeInstante,
   hoyBogotaISO,
   sumarDiasISO,
@@ -134,7 +135,7 @@ export function CalendarioContenido({
     for (const res of resFestivos) {
       if (res?.data) {
         for (const festivo of res.data.festivos as Festivo[]) {
-          festivos[festivo.fecha.slice(0, 10)] = festivo.nombre;
+          festivos[fechaIsoDeApi(festivo.fecha).slice(0, 10)] = festivo.nombre;
         }
       }
     }

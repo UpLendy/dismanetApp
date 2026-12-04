@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { CheckCircle2, Clock, Pencil, Plus, Trash2, XCircle } from "lucide-react";
 import { api } from "@/lib/api";
 import { satisfaceRol, type Rol } from "@/lib/rol";
-import { bogotaAInstanteUTC, fechaBogotaDeInstante, horaBogotaDeInstante, hoyBogotaISO } from "@/lib/bogota";
+import { bogotaAInstanteUTC, fechaBogotaDeInstante, fechaIsoDeApi, horaBogotaDeInstante, hoyBogotaISO } from "@/lib/bogota";
 import { Boton } from "@/components/ui/boton";
 import { Tarjeta, TarjetaCabecera } from "@/components/ui/tarjeta";
 import { Campo, EntradaCampo, SelectCampo } from "@/components/ui/campo";
@@ -154,7 +154,7 @@ export function HorasAdicionalesContenido({
     const festivos: Record<string, string> = {};
     for (const res of resFestivos) {
       if (res?.data) {
-        for (const festivo of res.data.festivos) festivos[festivo.fecha.slice(0, 10)] = festivo.nombre;
+        for (const festivo of res.data.festivos) festivos[fechaIsoDeApi(festivo.fecha).slice(0, 10)] = festivo.nombre;
       }
     }
     setFestivoPorFecha(festivos);
